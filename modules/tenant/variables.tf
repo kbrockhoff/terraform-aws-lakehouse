@@ -160,6 +160,26 @@ variable "tenant" {
       domains                 = optional(list(string))
       compliance_acknowledged = optional(bool, false)
     })), {})
+    # Attribute mappings (spec 004): session tag values that select label values. The tenant
+    # module validates them (FR-004).
+    attribute_mappings = optional(map(object({
+      session_tag_key      = string
+      label                = string
+      values               = map(list(string))
+      zones                = optional(list(string))
+      eligible_principals  = list(string)
+      method               = optional(string, "native_grant")
+      sensitivity_values   = optional(list(string))
+      regulations          = optional(set(string), [])
+      domains              = optional(list(string))
+      trusted_tag_sources  = optional(list(string), [])
+      require_session_tags = optional(map(list(string)), {})
+      access               = optional(string, "read")
+      row_filter = optional(object({
+        expression = string
+        columns    = map(string)
+      }))
+    })), {})
   })
 
   validation {
@@ -344,6 +364,185 @@ variable "tenant" {
       false
     )
     error_message = "Tenant ${var.name}: sensitivity ${var.tenant.sensitivity} ranks above the shared storage classification (${var.platform.shared_storage_classification}); set dedicated_storage = true (FR-022)."
+  }
+
+  # ---- Attribute mappings (spec 004 FR-001 to FR-004, FR-007, FR-020) ----
+  # Every rule ranges over the configured and generated mappings together, so both sources get the
+  # same checks. A generated mapping may not reuse a configured mapping's name.
+  validation {
+    condition     = length(setintersection(keys(var.tenant.attribute_mappings), keys(try(var.abac_attribute_mappings[var.name], {})))) == 0
+    error_message = "Tenant ${var.name}: mapping names are defined both in tenant.attribute_mappings and in abac_attribute_mappings: ${join(", ", setintersection(keys(var.tenant.attribute_mappings), keys(try(var.abac_attribute_mappings[var.name], {}))))}."
+  }
+
+
+  validation {
+    condition     = length(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {}))) <= 20 && alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : length(m.values) <= 100])
+    error_message = "Tenant ${var.name}: at most 20 attribute mappings per tenant and 100 tag values per mapping (NFR Scalability); found ${length(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})))} mappings, too many values in: ${join(", ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if length(m.values) > 100])}."
+  }
+
+  # Mapping names become part of IAM role and RLS policy names
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : can(regex("^[A-Za-z0-9_+=,.@-]{1,64}$", k))])
+    error_message = "Tenant ${var.name}: attribute mapping names must match ^[A-Za-z0-9_+=,.@-]{1,64}$. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(can(regex("^[A-Za-z0-9_+=,.@-]{1,64}$", k)))])}."
+  }
+
+  # Rules 1 and 2 (T014, T066): session tag keys are valid and not reserved
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : alltrue([for key in concat([m.session_tag_key], keys(m.require_session_tags)) : can(regex("^[A-Za-z0-9 _.:/=+\\-@]{1,128}$", key)) && !can(regex("^(?i)(aws|lakehouse):", key))])])
+    error_message = "Tenant ${var.name}: session_tag_key and require_session_tags keys must be 1-128 tag-key characters and must not start with aws: or lakehouse:. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : join(" ", [k, "(", join(", ", concat([m.session_tag_key], keys(m.require_session_tags))), ")"]) if !(alltrue([for key in concat([m.session_tag_key], keys(m.require_session_tags)) : can(regex("^[A-Za-z0-9 _.:/=+\\-@]{1,128}$", key)) && !can(regex("^(?i)(aws|lakehouse):", key))]))])}."
+  }
+
+  # T066: required tags differ from the mapped key and list non-empty values
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : alltrue([for key, vals in m.require_session_tags : key != m.session_tag_key && length(vals) > 0 && alltrue([for x in vals : x != ""])])])
+    error_message = "Tenant ${var.name}: require_session_tags keys must differ from session_tag_key and list at least one non-empty value. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(alltrue([for key, vals in m.require_session_tags : key != m.session_tag_key && length(vals) > 0 && alltrue([for x in vals : x != ""])]))])}."
+  }
+
+  # Rule 3: only domain, sensitivity, and regulation can be driven (FR-003)
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : contains(["domain", "sensitivity", "regulation"], m.label)])
+    error_message = "Tenant ${var.name}: attribute mapping label must be domain, sensitivity, or regulation; data zone and tenant labels can never be driven by an attribute. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : "${k} (${m.label})" if !(contains(["domain", "sensitivity", "regulation"], m.label))])}."
+  }
+
+  # Rule 4: no empty tag values or translations
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : length(m.values) > 0 && alltrue([for tv, lvs in m.values : tv != "" && length(lvs) > 0 && alltrue([for lv in lvs : lv != ""])])])
+    error_message = "Tenant ${var.name}: attribute mapping values must be non-empty, with non-empty tag values each translating to at least one non-empty label value. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(length(m.values) > 0 && alltrue([for tv, lvs in m.values : tv != "" && length(lvs) > 0 && alltrue([for lv in lvs : lv != ""])]))])}."
+  }
+
+  # Rule 5: translated values are platform vocabulary
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : alltrue([for lv in flatten(values(m.values)) : contains(m.label == "domain" ? var.platform.lf_tags.domain.values : m.label == "sensitivity" ? var.platform.lf_tags.sensitivity.values : keys(var.platform.lf_tags.regulations), lv)])])
+    error_message = "Tenant ${var.name}: translated label values must be platform values for the mapping's label. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : "${k} (${join(", ", [for lv in flatten(values(m.values)) : lv if !contains(m.label == "domain" ? var.platform.lf_tags.domain.values : m.label == "sensitivity" ? var.platform.lf_tags.sensitivity.values : keys(var.platform.lf_tags.regulations), lv)])})" if !(alltrue([for lv in flatten(values(m.values)) : contains(m.label == "domain" ? var.platform.lf_tags.domain.values : m.label == "sensitivity" ? var.platform.lf_tags.sensitivity.values : keys(var.platform.lf_tags.regulations), lv)]))])}."
+  }
+
+  # Rule 6: translated sensitivity is at or below the tenant ceiling
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : m.label != "sensitivity" || alltrue([for lv in flatten(values(m.values)) : try(index(var.platform.lf_tags.sensitivity.values, lv) <= index(var.platform.lf_tags.sensitivity.values, var.tenant.sensitivity), false)])])
+    error_message = "Tenant ${var.name}: translated sensitivity values must be at or below the tenant ceiling (${var.tenant.sensitivity}). Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(m.label != "sensitivity" || alltrue([for lv in flatten(values(m.values)) : try(index(var.platform.lf_tags.sensitivity.values, lv) <= index(var.platform.lf_tags.sensitivity.values, var.tenant.sensitivity), false)]))])}."
+  }
+
+  # Rule 7: translated and static regulations are tenant regulations
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : length(setsubtract(toset(concat(tolist(m.regulations), m.label == "regulation" ? flatten(values(m.values)) : [])), var.tenant.regulations)) == 0])
+    error_message = "Tenant ${var.name}: translated and static regulations must be among the tenant's regulations. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : "${k} (${join(", ", setsubtract(toset(concat(tolist(m.regulations), m.label == "regulation" ? flatten(values(m.values)) : [])), var.tenant.regulations))})" if !(length(setsubtract(toset(concat(tolist(m.regulations), m.label == "regulation" ? flatten(values(m.values)) : [])), var.tenant.regulations)) == 0)])}."
+  }
+
+  # Rule 8: static sensitivity_values are required unless sensitivity is driven, and capped
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : (m.label == "sensitivity" || m.sensitivity_values != null) && alltrue([for s in coalesce(m.sensitivity_values, []) : try(index(var.platform.lf_tags.sensitivity.values, s) <= index(var.platform.lf_tags.sensitivity.values, var.tenant.sensitivity), false)])])
+    error_message = "Tenant ${var.name}: sensitivity_values is required unless label = sensitivity, and its entries must be platform sensitivity values at or below the tenant ceiling (${var.tenant.sensitivity}). Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !((m.label == "sensitivity" || m.sensitivity_values != null) && alltrue([for s in coalesce(m.sensitivity_values, []) : try(index(var.platform.lf_tags.sensitivity.values, s) <= index(var.platform.lf_tags.sensitivity.values, var.tenant.sensitivity), false)]))])}."
+  }
+
+  # Rule 9: static domains are platform domains
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : alltrue([for d in coalesce(m.domains, []) : contains(var.platform.lf_tags.domain.values, d)])])
+    error_message = "Tenant ${var.name}: attribute mapping domains must be platform domain values. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(alltrue([for d in coalesce(m.domains, []) : contains(var.platform.lf_tags.domain.values, d)]))])}."
+  }
+
+  # Rule 10: mapping zones are tenant zones
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : alltrue([for z in coalesce(m.zones, []) : contains(coalesce(var.tenant.zones, keys(var.platform.zones)), z)])])
+    error_message = "Tenant ${var.name}: attribute mapping zones must be among the tenant's zones. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(alltrue([for z in coalesce(m.zones, []) : contains(coalesce(var.tenant.zones, keys(var.platform.zones)), z)]))])}."
+  }
+
+  # Rule 11: eligible principals are IAM roles or users in the platform account (no identity-store principals)
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : length(m.eligible_principals) > 0 && alltrue([for a in m.eligible_principals : can(regex("^arn:aws[a-z-]*:iam::${var.platform.account_id}:(role|user)/[^*?]+$", a))])])
+    error_message = "Tenant ${var.name}: eligible_principals must be non-empty IAM role or user ARNs without wildcards in account ${var.platform.account_id}; Identity Center users and groups are not supported. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(length(m.eligible_principals) > 0 && alltrue([for a in m.eligible_principals : can(regex("^arn:aws[a-z-]*:iam::${var.platform.account_id}:(role|user)/[^*?]+$", a))]))])}."
+  }
+
+  # Rule 12: evaluation method (FR-011); native_grant kept by sandbox-results.md
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : contains(["attribute_role", "native_grant"], m.method)])
+    error_message = "Tenant ${var.name}: attribute mapping method must be attribute_role or native_grant. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : "${k} (${m.method})" if !(contains(["attribute_role", "native_grant"], m.method))])}."
+  }
+
+  # Rule 15: trusted tag sources are SAML or OIDC providers, or roles
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : alltrue([for a in m.trusted_tag_sources : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(saml-provider|oidc-provider|role)/.+$", a))])])
+    error_message = "Tenant ${var.name}: trusted_tag_sources entries must be IAM SAML provider, OIDC provider, or role ARNs. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(alltrue([for a in m.trusted_tag_sources : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:(saml-provider|oidc-provider|role)/.+$", a))]))])}."
+  }
+
+  # T075: access level; describe-only needs attribute_role (sandbox S9)
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : contains(["read", "describe"], m.access) && !(m.access == "describe" && m.method == "native_grant")])
+    error_message = "Tenant ${var.name}: access must be read or describe, and describe requires method = attribute_role (Lake Formation grants a conditioned DESCRIBE only on a whole namespace; sandbox S9). Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : "${k} (${m.access}, ${m.method})" if !(contains(["read", "describe"], m.access) && !(m.access == "describe" && m.method == "native_grant"))])}."
+  }
+
+  # T075 / FR-020: row filters only on native read mappings, with typed columns and safe keys
+  validation {
+    condition     = alltrue([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : m.row_filter == null || (m.method == "native_grant" && m.access == "read" && length(m.row_filter.columns) > 0 && length(m.row_filter.expression) <= 2048 && alltrue([for c, t in m.row_filter.columns : can(regex("^(?i)(string|varchar(\\([0-9]+\\))?|char\\([0-9]+\\)|int|integer|bigint|smallint|tinyint|boolean|date|timestamp|double|float|decimal\\([0-9]+, ?[0-9]+\\))$", t))]) && alltrue([for key in flatten(regexall("\\$\\{context\\.iam\\.([^}]+)\\}", m.row_filter.expression)) : !can(regex("^(?i)(aws|lakehouse):", key))]))])
+    error_message = "Tenant ${var.name}: row_filter requires method = native_grant and access = read, non-empty columns with Glue primitive types, an expression of at most 2048 characters, and no $${context.iam.<key>} starting with aws: or lakehouse:. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(m.row_filter == null || (m.method == "native_grant" && m.access == "read" && length(m.row_filter.columns) > 0 && length(m.row_filter.expression) <= 2048 && alltrue([for c, t in m.row_filter.columns : can(regex("^(?i)(string|varchar(\\([0-9]+\\))?|char\\([0-9]+\\)|int|integer|bigint|smallint|tinyint|boolean|date|timestamp|double|float|decimal\\([0-9]+, ?[0-9]+\\))$", t))]) && alltrue([for key in flatten(regexall("\\$\\{context\\.iam\\.([^}]+)\\}", m.row_filter.expression)) : !can(regex("^(?i)(aws|lakehouse):", key))])))])}."
+  }
+
+  # Rule 13: two mappings may not drive one label from different keys for the same principal
+  validation {
+    condition = alltrue(flatten([
+      for k1, m1 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : [
+        for k2, m2 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) :
+        k1 == k2 || m1.label != m2.label || m1.session_tag_key == m2.session_tag_key || length(setintersection(m1.eligible_principals, m2.eligible_principals)) == 0
+      ]
+    ]))
+    error_message = "Tenant ${var.name}: ambiguous derivation; these mapping pairs drive the same label from different session tag keys for shared eligible principals: ${join("; ", flatten([for k1, m1 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : [for k2, m2 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : "${k1} and ${k2}" if index(sort(keys(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})))), k1) < index(sort(keys(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})))), k2) && !(k1 == k2 || m1.label != m2.label || m1.session_tag_key == m2.session_tag_key || length(setintersection(m1.eligible_principals, m2.eligible_principals)) == 0)]]))}."
+  }
+
+  # Rule 14: a row-filtered reader's principal must not also be eligible, or the union of grants
+  # would bypass the filter (mirrors the writer and steward rule)
+  validation {
+    condition = length(setintersection(
+      toset([for f in values(var.tenant.row_filters) : try(var.tenant.readers[f.reader].principal_arn, "")]),
+      toset(flatten([for m in values(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {}))) : m.eligible_principals])),
+    )) == 0
+    error_message = "Tenant ${var.name}: a row-filtered reader's principal is also an attribute mapping eligible principal, which would bypass the filter: ${join(", ", setintersection(toset([for f in values(var.tenant.row_filters) : try(var.tenant.readers[f.reader].principal_arn, "")]), toset(flatten([for m in values(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {}))) : m.eligible_principals]))))}."
+  }
+
+  # FR-020 union rule: grants are unioned per principal, so a row-filter mapping's eligible
+  # principal may not be a static reader, or eligible in another mapping with a different filter in
+  # overlapping zones
+  validation {
+    condition = alltrue(flatten([
+      for k1, m1 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : [
+        for a in m1.eligible_principals : (
+          !contains([for r in values(var.tenant.readers) : r.principal_arn], a) &&
+          alltrue([
+            for k2, m2 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) :
+            k1 == k2 || !contains(m2.eligible_principals, a) || m1.row_filter == m2.row_filter ||
+            length(setintersection(coalesce(m1.zones, coalesce(var.tenant.zones, keys(var.platform.zones))), coalesce(m2.zones, coalesce(var.tenant.zones, keys(var.platform.zones))))) == 0
+          ])
+        )
+      ] if m1.row_filter != null
+    ]))
+    error_message = "Tenant ${var.name}: an eligible principal of a row-filtered mapping is also a reader, or is eligible in another mapping with a different row_filter in overlapping zones; Lake Formation unions grants, so the filter would be bypassed (FR-020). Offending mappings: ${join(", ", [for k1, m1 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k1 if m1.row_filter != null && !alltrue([for a in m1.eligible_principals : !contains([for r in values(var.tenant.readers) : r.principal_arn], a) && alltrue([for k2, m2 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k1 == k2 || !contains(m2.eligible_principals, a) || m1.row_filter == m2.row_filter || length(setintersection(coalesce(m1.zones, coalesce(var.tenant.zones, keys(var.platform.zones))), coalesce(m2.zones, coalesce(var.tenant.zones, keys(var.platform.zones))))) == 0])])])}."
+  }
+}
+
+variable "abac_attribute_mappings" {
+  description = "Generated attribute mappings (spec 004 FR-001): tenant name, then mapping name, then the attribute_mappings object, as authztools translate lakehouse-abac emits. Only this tenant's entry is used; it is merged with tenant.attribute_mappings and validated the same way."
+  type = map(map(object({
+    session_tag_key      = string
+    label                = string
+    values               = map(list(string))
+    zones                = optional(list(string))
+    eligible_principals  = list(string)
+    method               = optional(string, "native_grant")
+    sensitivity_values   = optional(list(string))
+    regulations          = optional(set(string), [])
+    domains              = optional(list(string))
+    trusted_tag_sources  = optional(list(string), [])
+    require_session_tags = optional(map(list(string)), {})
+    access               = optional(string, "read")
+    row_filter = optional(object({
+      expression = string
+      columns    = map(string)
+    }))
+  })))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for t in keys(var.abac_attribute_mappings) : t == var.name])
+    error_message = "Tenant ${var.name}: abac_attribute_mappings may contain only this tenant's entry; found ${join(", ", [for t in keys(var.abac_attribute_mappings) : t if t != var.name])}."
   }
 }
 

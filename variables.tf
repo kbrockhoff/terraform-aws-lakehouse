@@ -383,7 +383,7 @@ variable "governance_config" {
 # (var.tenant), so platform-applied and standalone tenants are validated identically.
 # This object type must stay identical to modules/tenant var.tenant.
 variable "tenants" {
-  description = "Tenants to provision with the platform, keyed by tenant name. Each entry is applied through modules/tenant."
+  description = "Tenants to provision with the platform, keyed by tenant name. Each entry is applied through modules/tenant. attribute_mappings map identity session tags to label values for attribute-based access (spec 004); generated mappings come through abac_attribute_mappings."
   type = map(object({
     owner                 = string
     sensitivity           = string
@@ -430,12 +430,61 @@ variable "tenants" {
       domains                 = optional(list(string))
       compliance_acknowledged = optional(bool, false)
     })), {})
+    # Attribute mappings (spec 004): session tag values that select label values. The tenant
+    # module validates them (FR-004).
+    attribute_mappings = optional(map(object({
+      session_tag_key      = string
+      label                = string
+      values               = map(list(string))
+      zones                = optional(list(string))
+      eligible_principals  = list(string)
+      method               = optional(string, "native_grant")
+      sensitivity_values   = optional(list(string))
+      regulations          = optional(set(string), [])
+      domains              = optional(list(string))
+      trusted_tag_sources  = optional(list(string), [])
+      require_session_tags = optional(map(list(string)), {})
+      access               = optional(string, "read")
+      row_filter = optional(object({
+        expression = string
+        columns    = map(string)
+      }))
+    })), {})
   }))
   default = {}
 
   validation {
     condition     = alltrue([for k in keys(var.tenants) : can(regex("^[a-z][a-z0-9]{1,31}$", k))])
     error_message = "Tenant names must match ^[a-z][a-z0-9]{1,31}$."
+  }
+}
+
+variable "abac_attribute_mappings" {
+  description = "Generated attribute mappings (spec 004 FR-001): tenant name, then mapping name, then the same object as tenants[*].attribute_mappings, as authztools translate lakehouse-abac emits. Each tenant gets its own entry; modules/tenant validates it."
+  type = map(map(object({
+    session_tag_key      = string
+    label                = string
+    values               = map(list(string))
+    zones                = optional(list(string))
+    eligible_principals  = list(string)
+    method               = optional(string, "native_grant")
+    sensitivity_values   = optional(list(string))
+    regulations          = optional(set(string), [])
+    domains              = optional(list(string))
+    trusted_tag_sources  = optional(list(string), [])
+    require_session_tags = optional(map(list(string)), {})
+    access               = optional(string, "read")
+    row_filter = optional(object({
+      expression = string
+      columns    = map(string)
+    }))
+  })))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for t in keys(var.abac_attribute_mappings) : contains(keys(var.tenants), t)])
+    error_message = "abac_attribute_mappings names tenants that are not in var.tenants: ${join(", ", [for t in keys(var.abac_attribute_mappings) : t if !contains(keys(var.tenants), t)])}."
   }
 }
 
@@ -625,6 +674,13 @@ variable "abac_config" {
   validation {
     condition     = var.abac_config.reconcile_schedule == null || can(regex("^(rate|cron)\\(", coalesce(var.abac_config.reconcile_schedule, "x")))
     error_message = "abac_config.reconcile_schedule must be null or an EventBridge rate(...) or cron(...) expression."
+  }
+
+  # The one cross-tenant mapping rule (plan, Attribute role budget): attribute_role mappings create
+  # one IAM role per distinct label value, and every tenant shares the account's role quota
+  validation {
+    condition     = sum(concat([0], values({ for tn, t in var.tenants : tn => sum(concat([0], [for m in values(merge(t.attribute_mappings, try(var.abac_attribute_mappings[tn], {}))) : length(distinct(flatten(values(m.values)))) if m.method == "attribute_role"])) }))) <= var.abac_config.role_budget
+    error_message = "Attribute roles across all tenants (${sum(concat([0], values({ for tn, t in var.tenants : tn => sum(concat([0], [for m in values(merge(t.attribute_mappings, try(var.abac_attribute_mappings[tn], {}))) : length(distinct(flatten(values(m.values)))) if m.method == "attribute_role"])) })))}) exceed abac_config.role_budget (${var.abac_config.role_budget}). Largest tenants: ${join(", ", [for x in slice(reverse(sort([for tn, c in { for tn, t in var.tenants : tn => sum(concat([0], [for m in values(merge(t.attribute_mappings, try(var.abac_attribute_mappings[tn], {}))) : length(distinct(flatten(values(m.values)))) if m.method == "attribute_role"])) } : format("%06d %s", c, tn)])), 0, min(3, length(var.tenants))) : replace(x, "/^0*([0-9]+) (.*)$/", "$2 ($1)")])}. Reduce attribute_role label values, switch mappings to native_grant, or raise the IAM role quota and role_budget."
   }
 }
 

@@ -241,7 +241,7 @@ place.
 **Purpose**: The `attribute_mappings` input and every plan-time rule. Everything after this reads
 the normalized locals defined here.
 
-- [ ] T014 Edit `modules/tenant/variables.tf` `var.tenant` to add `attribute_mappings` exactly as in
+- [x] T014 Edit `modules/tenant/variables.tf` `var.tenant` to add `attribute_mappings` exactly as in
   plan Security, *Mapping schema*, with default `{}`. Add `validation` blocks, each with an
   `error_message` naming `Tenant ${var.name}`, the mapping key, and the offending value or list
   (Success Criteria: Code Validation). A mapping fails when:
@@ -274,7 +274,7 @@ the normalized locals defined here.
   15. a `trusted_tag_sources` entry does not match
       `^arn:aws[a-z-]*:iam::[0-9]{12}:(saml-provider|oidc-provider|role)/.+$`;
   16. there are more than 20 mappings, or a mapping has more than 100 tag values (NFR Scalability).
-- [ ] T015 Edit the root `variables.tf` `var.tenants` element type to add the identical
+- [x] T015 Edit the root `variables.tf` `var.tenants` element type to add the identical
   `attribute_mappings` field. Do not duplicate the per-mapping validations: the tenant module is
   the single validation point for them. Extend the description with one line on attribute
   mappings.
@@ -284,7 +284,7 @@ the normalized locals defined here.
   `sum([for t in values(var.tenants) : sum(concat([0], [for m in values(t.attribute_mappings) : length(distinct(flatten(values(m.values)))) if m.method == "attribute_role"]))])`
   exceeds `var.abac_config.role_budget`. The message gives the total, the budget, and the top three
   tenants by count, and points to the IAM role quota.
-- [ ] T016 Edit `modules/tenant/locals.tf` to add the normalized mapping locals:
+- [x] T016 Edit `modules/tenant/locals.tf` to add the normalized mapping locals:
   - `abac_mappings`: each mapping with `zones` defaulted to `sort(tolist(local.zones))`, `method`
     and `domains` as given, `sensitivity_values` resolved, and `label_key`. The `label_key` is the
     platform LF-tag key for `domain` or `sensitivity`. For `regulation` it is null, because each
@@ -303,19 +303,19 @@ the normalized locals defined here.
     `substr("${local.name_prefix}-${var.name}-abac-${mapping}-${slug(label_value)}", 0, 55)`
     plus `-${substr(md5(key),0,8)}` when it was truncated. Here `slug` lowercases and replaces
     characters outside `[a-z0-9-]` with `-`.
-- [ ] T066 Edit `modules/tenant/variables.tf` and the root `variables.tf` to add
+- [x] T066 Edit `modules/tenant/variables.tf` and the root `variables.tf` to add
   `require_session_tags = optional(map(list(string)), {})` to the mapping object (plan Security, D4).
   Add T014-style validations: each key passes rules 1 and 2, differs from `session_tag_key`, and has
   a non-empty list of non-empty values. In `modules/tenant/locals.tf`, carry `require_session_tags`
   into `abac_mappings` and `abac_role_entries`, and add its keys to `abac_mapped_tag_keys`.
-- [ ] T067 Add `variable "abac_attribute_mappings"` (`map(map(<mapping object>))`, default `{}`) to
+- [x] T067 Add `variable "abac_attribute_mappings"` (`map(map(<mapping object>))`, default `{}`) to
   the root `variables.tf` and `modules/tenant/variables.tf` (plan *Generated mappings input*, FR-001,
   D2). Root: pass each tenant `{ (name) = try(var.abac_attribute_mappings[name], {}) }`, and
   validate that every key is in `var.tenants`. Tenant: rewrite the T014 and T066 validations to range
   over `merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {}))`, and
   add rules: no mapping name in both maps, and no key other than `var.name`. Point `abac_mappings`
   in `locals.tf` at the merged map, recording `source = "configured" | "generated"`.
-- [ ] T075 Edit `modules/tenant/variables.tf` and the root `variables.tf` to add `access`
+- [x] T075 Edit `modules/tenant/variables.tf` and the root `variables.tf` to add `access`
   (default `"read"`) and `row_filter` to the mapping object (plan Security), with the plan's
   validations: `access` values; `row_filter` only with `native_grant` and `read`; non-empty
   `columns` with RLS attachment types; expression length at most 2,048; referenced
@@ -323,7 +323,7 @@ the normalized locals defined here.
   row-filter mapping is not a static reader, a row-filtered reader, or an eligible principal of
   another mapping with a different filter in overlapping zones). In `locals.tf`, add referenced keys
   to `abac_mapped_tag_keys` and carry `access` and `row_filter` into the normalized locals.
-- [ ] T017 Run `make check` and `make test-validation`. Existing validation tests must still pass.
+- [x] T017 Run `make check` and `make test-validation`. Existing validation tests must still pass.
   This is the foundation checkpoint.
 
 **Checkpoint**: The mapping contract is accepted in both entry points, and the normalized locals

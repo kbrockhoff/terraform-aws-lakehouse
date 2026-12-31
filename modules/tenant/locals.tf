@@ -140,3 +140,87 @@ locals {
   tags      = merge(var.platform.common_tags, var.tags)
   data_tags = merge(local.tags, var.platform.data_tags)
 }
+
+# ----
+# Attribute mappings (spec 004): normalized locals read by every ABAC resource
+# ----
+
+locals {
+  # Configured and generated mappings together; variables.tf validates both and refuses a name in
+  # both maps (FR-001)
+  abac_generated_mappings = try(var.abac_attribute_mappings[var.name], {})
+  abac_all_mappings       = merge(var.tenant.attribute_mappings, local.abac_generated_mappings)
+
+  abac_mappings = {
+    for k, m in local.abac_all_mappings : k => {
+      source               = contains(keys(local.abac_generated_mappings), k) ? "generated" : "configured"
+      session_tag_key      = m.session_tag_key
+      label                = m.label
+      values               = m.values
+      zones                = sort(coalesce(m.zones, tolist(local.zones)))
+      eligible_principals  = sort(distinct(m.eligible_principals))
+      method               = m.method
+      access               = m.access
+      sensitivity_values   = m.label == "sensitivity" ? null : m.sensitivity_values
+      regulations          = m.regulations
+      domains              = m.domains
+      trusted_tag_sources  = m.trusted_tag_sources
+      require_session_tags = m.require_session_tags
+      row_filter           = m.row_filter
+      # The platform LF-tag key the label selects; each regulation has its own key, so null there
+      label_key = (
+        m.label == "domain" ? var.platform.lf_tags.domain.key :
+        m.label == "sensitivity" ? var.platform.lf_tags.sensitivity.key : null
+      )
+      # Session tag keys a row filter reads (${context.iam.<key>}); trust fragments protect them
+      row_filter_keys = m.row_filter == null ? [] : distinct(flatten(regexall("\\$\\{context\\.iam\\.([^}]+)\\}", m.row_filter.expression)))
+    }
+  }
+
+  abac_label_values = { for k, m in local.abac_mappings : k => sort(distinct(flatten(values(m.values)))) }
+
+  # "<mapping>/<label value>" => the tag values whose translation contains that label value
+  abac_tag_values_for = merge([
+    for k, m in local.abac_mappings : {
+      for lv in local.abac_label_values[k] : "${k}/${lv}" => sort([for tv, lvs in m.values : tv if contains(lvs, lv)])
+    }
+  ]...)
+
+  # attribute_role mappings: one role per (mapping, label value), with reader-shaped dimensions
+  abac_role_entries = merge([
+    for k, m in local.abac_mappings : {
+      for lv in local.abac_label_values[k] : "${k}/${lv}" => {
+        mapping              = k
+        label                = m.label
+        label_value          = lv
+        zones                = m.zones
+        access               = m.access
+        tag_key              = m.session_tag_key
+        tag_values           = local.abac_tag_values_for["${k}/${lv}"]
+        require_session_tags = m.require_session_tags
+        eligible_principals  = m.eligible_principals
+        trusted_tag_sources  = m.trusted_tag_sources
+        sensitivity_values   = m.label == "sensitivity" ? [lv] : m.sensitivity_values
+        regulations          = m.label == "regulation" ? setunion(m.regulations, [lv]) : m.regulations
+        domains              = m.label == "domain" ? [lv] : m.domains
+      }
+    } if m.method == "attribute_role"
+  ]...)
+
+  abac_native_mappings = { for k, m in local.abac_mappings : k => m if m.method == "native_grant" }
+  abac_native_enabled  = length(local.abac_native_mappings) > 0
+
+  # Every session tag key the tenant's mappings read: mapped, required, and row-filter keys
+  abac_mapped_tag_keys = sort(distinct(flatten([
+    for m in values(local.abac_mappings) : concat([m.session_tag_key], keys(m.require_session_tags), m.row_filter_keys)
+  ])))
+
+  # Role names fit IAM's 64 characters: names over 55 are cut and get a hash of the entry key
+  abac_role_name = {
+    for key, e in local.abac_role_entries : key => (
+      length("${local.name_prefix}-${var.name}-abac-${e.mapping}-${replace(lower(e.label_value), "/[^a-z0-9-]/", "-")}") > 55
+      ? "${substr("${local.name_prefix}-${var.name}-abac-${e.mapping}-${replace(lower(e.label_value), "/[^a-z0-9-]/", "-")}", 0, 55)}-${substr(md5(key), 0, 8)}"
+      : "${local.name_prefix}-${var.name}-abac-${e.mapping}-${replace(lower(e.label_value), "/[^a-z0-9-]/", "-")}"
+    )
+  }
+}

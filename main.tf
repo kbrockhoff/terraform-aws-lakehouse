@@ -195,4 +195,7 @@ module "tenant" {
   name                  = each.key
   tenant                = each.value
   verify_deployer_admin = false # the root already guards (FR-013)
+
+  # Generated mappings (spec 004 FR-001): each tenant sees only its own entry
+  abac_attribute_mappings = { (each.key) = try(var.abac_attribute_mappings[each.key], {}) }
 }
