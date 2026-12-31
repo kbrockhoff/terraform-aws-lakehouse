@@ -134,6 +134,38 @@ flowchart TD
 | **D15** | High | **Tag provenance is security-critical.** If a user can set their own `employee_id` or `department` session tag, they can read another employee's rows or another department's columns. FR-012 and deviation D1 cover provenance, but not as a must-test security boundary. | 004 FR-012, plan R6 and D1, sandbox S7 | The analyst role's trust policy allows `sts:TagSession` only for keys the IdP asserts. Extend S7 so a user tries to set their own `employee_id` and is denied. In `authztools`, record "session tags come only from the IdP" as a trust-base assumption, with a lint rule. |
 | **D12** | Low | **Data lake settings and catalogs.** Already tracked in `f78`: `authztools` writes data lake settings authoritatively (`f78.1`), uses a single `catalog_id` (`f78.3`, `f78.4`), creates its own tag keys (`f78.5`), and replaces all tags on a resource, including database tags (`f78.2`). Any of these would also strip 004's tenant and database labels. | `authztools` `emit.py`; lakehouse 003 account settings | No new action if D1 is resolved as recommended, because `authztools` then emits no Lake Formation resources for lakehouse accounts. Otherwise all six `f78` children are prerequisites. |
 
+## Resolution status (2026-12-31)
+
+These are amended in `spec.md`, `plan.md` and `tasks.md` (T066–T073):
+
+| ID | Resolution |
+|---|---|
+| D2 | FR-001 accepts a generated input, `abac_attribute_mappings` (tenant, then mapping name), in the authztools shape, in both entry points. FR-004 validations apply to it, and a name defined in both maps fails. Plan: *Generated mappings input*. |
+| D4 | FR-002 adds `require_session_tags`, ANDed into the condition. FR-006 says a conjunction must be one mapping. Attribute roles carry it too, as extra `aws:PrincipalTag` trust conditions, because IAM ANDs condition keys. authztools currently assumes conjunctions need `native_grant`. |
+| D13 | `native_grant` is the default. `attribute_role` is the fallback, and becomes the default if S1 or S6 fails. |
+| D15 | FR-013 makes self-tagging a release gate. Under the default method the eligible role is the only barrier, so S7 (T008 case 6) and harness T072 test self-set `EmployeeId` and `Department` on it. |
+
+Found while resolving D2: Terraform auto-loads `*.auto.tfvars.json` only from the root module
+directory, and a variable set by several files takes the last file's value whole. authztools'
+per-tenant files (`tenants/<tenant>.abac.auto.tfvars.json`) therefore cannot simply be dropped in.
+Consumers merge them with a `fileset` locals block (plan, *Generated mappings input*).
+
+After sandbox S8 (2026-12-31, `plan.md` S8):
+
+| ID | Resolution |
+|---|---|
+| D6 | FR-020: native mappings may declare a row filter. Lake Formation RLS policies support dynamic attributes (`employee_id = ${context.iam.EmployeeId}`), attached by LF-tag expression to each eligible role; a missing tag matches no rows. The reconciler manages them (no Terraform or CloudFormation resource). |
+| D14 | Department maps onto the domain label; no tenant-defined keys (FR-003). |
+| xrgu.9 | Describe-only mappings allowed (`access = "describe"`); sandbox S9 checks column metadata. |
+| xrgu.10 | Several keys driving one label stay refused; set membership uses closed tag values (FR-004). |
+
+S8 also found that Lake Formation accepts a grant `Condition` only for `<account>:IAMPrincipals`,
+and conditions cannot reference the caller's ARN. Native-method eligibility is therefore a reserved
+role tag, `lakehouse:abac-eligible:<tenant> = true`, required in every condition (FR-007 amended).
+For authztools this is a binding assumption: "only the named roles carry the eligibility tag".
+
+Still open: the regulation semantics (`awslkhs-xrgu.8`).
+
 ## What to do first
 
 **Revised 2026-12-30** for the principal model. The original list follows this one.

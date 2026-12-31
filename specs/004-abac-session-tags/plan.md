@@ -12,13 +12,19 @@ creates no new stack, and a tenant with no mappings plans exactly as v0.5.0 does
 
 Each tenant entry gains an optional `attribute_mappings` map. A mapping reads one session tag key,
 drives one platform LF-tag (`domain`, `sensitivity`, or a regulation), translates tag values into
-label values through an explicit map, and names its eligible principals and evaluation method. All
+label values through an explicit map, and names its eligible principals and evaluation method. It may
+also list `require_session_tags`: further session tags, each with allowed values, ANDed into the
+same condition (D4 in `authztools-integration.md`). Mappings come from the tenant entry or from a
+generated input, `abac_attribute_mappings` (see *Generated mappings input*). All
 validation lives in `modules/tenant/variables.tf`, so the root tenant list and a standalone tenant
 accept mappings identically (FR-001, FR-004).
 
-Each mapping uses one of two evaluation methods (FR-011):
+Each mapping uses one of two evaluation methods (FR-011). `native_grant` is the default (amended
+2026-12-31, D13): users keep the shared federated role they assumed, such as one analyst role per
+namespace, and their attributes come from session tags. `attribute_role` is the fallback, and
+becomes the default if S1 or S6 fails.
 
-- **`attribute_role`** (default, Terraform only):
+- **`attribute_role`** (fallback, Terraform only):
   - The tenant module creates one IAM role per (mapping, translated label value).
   - Each role gets the same LF-tag expression grants as a static reader. The expression is the
     tenant term, the mapping zones, the driven label pinned to that value, and the mapping's static
@@ -26,9 +32,12 @@ Each mapping uses one of two evaluation methods (FR-011):
   - The role's trust policy lets only the eligible principals assume it, and only when their
     session carries a tag value that translates to that label value (`aws:PrincipalTag/<key>`).
   - New and relabeled tables are covered by LF-TBAC with no compute.
-- **`native_grant`** (Lake Formation ABAC):
-  - The eligible principal keeps its own role. It gets named-resource grants with a Cedar
-    `Condition` on `context.iam.principalTags`.
+- **`native_grant`** (default, Lake Formation ABAC):
+  - The eligible principal keeps its own role. Lake Formation accepts a `Condition` only on grants
+    to `<account>:IAMPrincipals` (S8), so named-resource grants go to `IAMPrincipals` with a Cedar
+    `Condition` that requires the tenant's reserved eligibility tag,
+    `lakehouse:abac-eligible:<tenant> = true` (an IAM tag the operator sets on each eligible role),
+    and the mapped and required tags (R3 outcome).
   - Neither `hashicorp/aws` (6.75.0) nor `hashicorp/awscc` (1.112.0) nor CloudFormation exposes
     the grant `Condition`. A per-tenant **reconciler Lambda** (new submodule
     `modules/abac-reconciler`) therefore makes these grants through the Lake Formation API.
@@ -157,6 +166,9 @@ marked *sandbox* are undocumented and are confirmed by the first implementation 
     - The reconciler builds expressions of the form
       `context.iam.principalTags.hasTag("K") && ["v1","v2"].contains(context.iam.principalTags.getTag("K"))`,
       or an `||` chain if `contains` is unsupported (*sandbox S1*).
+    - Each `require_session_tags` entry adds
+      `&& hasTag("K2") && [...].contains(getTag("K2"))` to the same expression, so a conjunction
+      is one grant (D4).
     - Exact, case-sensitive matching follows from Cedar string equality (FR-006).
 - **R2: ABAC limitations** (documented)
   - *Finding*: ABAC grants:
@@ -182,8 +194,20 @@ marked *sandbox* are undocumented and are confirmed by the first implementation 
     - **Decision rule if S1 fails**: if Cedar exposes the principal ARN in `context`, grant to
       `IAMPrincipals` with `principal ARN in [eligible] && tag condition`.
     - If Cedar does not expose it either, `native_grant` cannot meet FR-007. The method stays
-      behind a validation that rejects it, the spec is amended, and `attribute_role` remains the
-      only method.
+      behind a validation that rejects it, the spec is amended, `attribute_role` remains the
+      only method, and it becomes the default (FR-011).
+  - **Outcome (S8, 2026-12-31)**: both checks failed. A role-ARN principal with a `Condition` is
+    rejected, and no condition can reference the caller's ARN. Decision (2026-12-31): keep
+    `native_grant` and enforce eligibility with a reserved principal tag (FR-007 amended).
+    - Grants go to `IAMPrincipals`. Every condition starts with
+      `context.iam.principalTags.hasTag("lakehouse:abac-eligible:<tenant>") && context.iam.principalTags.getTag("lakehouse:abac-eligible:<tenant>") == "true"`.
+    - Any principal carrying the tag is eligible. `eligible_principals` still drives the plan-time
+      check, the trust fragments, and the outputs.
+    - Session tags override role tags with the same key, so every trust fragment denies the key,
+      and the README requires an SCP that denies `sts:TagSession` with `lakehouse:*` keys and limits
+      `iam:TagRole` and `iam:UntagRole` on `lakehouse:abac-eligible:*` to platform administrators.
+    - *Sandbox S1 (remaining)*: confirm from a real tagged session that a role's IAM tags appear in
+      `principalTags`. `AnalyzeAccess` simulated them only.
 - **R4: Column restrictions in native grants**
   - *Finding*: LF-TBAC grants evaluate column LF-tags automatically. A named-resource grant does
     not; it needs `TableWithColumns.ColumnNames` or a data filter.
@@ -305,9 +329,11 @@ Principles v1.3.0. Every MUST is satisfied. The one deviation is recorded in Com
     and carry common tags plus `lakehouse:tenant`, `lakehouse:mapping`, and `lakehouse:label-value`.
   - The reconciler's resources carry common tags.
 - **Define Small, Validated Module Contracts**:
-  - **Pass.** There are two new optional inputs, both recorded in Complexity Tracking:
+  - **Pass.** There are three new optional inputs, all recorded in Complexity Tracking:
     - the tenant field `attribute_mappings` (default `{}`), identical in the root `var.tenants`
       and the tenant `var.tenant`;
+    - the variable `abac_attribute_mappings` (default `{}`), identical in the root and the tenant
+      module: generated mappings keyed by tenant and mapping name;
     - the root object `abac_config` (default `{}`; role budget, trust-size limit, and None
       overrides), whose bounds are checked by `validation` blocks and passed to tenants through
       `platform_contract.effective`.
@@ -375,12 +401,19 @@ Principles v1.3.0. Every MUST is satisfied. The one deviation is recorded in Com
        loudly, so access stays closed and the alarm fires.
     2. List the tenant's tables in the mapping zones per catalog, with `glue:GetTables` on
        `<account>:s3tablescatalog/<bucket>`, database `<tenant>`.
-    3. For each table, read the effective table and column LF-tags. Compute, per mapping and
-       eligible principal, the set of translated label values the table matches and the matching
+    3. For each table, read the effective table and column LF-tags. Compute, per mapping, the set of translated label values the table matches and the matching
        columns.
     4. Build the desired grant set. Each grant is
        `(principal, resource, columns, permissions=[SELECT|DESCRIBE], condition)`, plus the
-       database `DESCRIBE` grants and catalog `DESCRIBE` grants if needed.
+       database `DESCRIBE` grants and catalog `DESCRIBE` grants if needed. The principal is always
+       `IAMPrincipals` (R3 outcome), so there is one grant per (mapping, resource).
+    4a. For mappings with a `row_filter` (FR-020), ensure the RLS policy
+       `<prefix>-<tenant>-abac-<mapping>` and one LF-tag-expression attachment (tenant term +
+       mapping zones, `ResourceType = TABLE`) per eligible principal. Attachments go to the role,
+       with no condition: Lake Formation rejects conditions on role and LF-tag attachments (S8),
+       and the dynamic attribute already fails closed. Policies and attachments are owned by the
+       name prefix; extra ones are detached and deleted, and `revoke_all` removes them all. No
+       Terraform or CloudFormation resource exists for RLS policies (S8).
     5. List the actual grants **by tenant resource**, not by principal: `ListPermissions` with
        `Resource` set to each tenant database, and each table in **every tenant zone** (plus the
        catalog if S3 requires it), for all principals. It lists every tenant zone, not only the
@@ -439,11 +472,17 @@ attribute_mappings = optional(map(object({
   values              = map(list(string))         # tag value -> label values (regulation names for "regulation")
   zones               = optional(list(string))    # default: tenant zones
   eligible_principals = list(string)              # IAM role/user ARNs in the deployment account
-  method              = optional(string, "attribute_role")  # or "native_grant"
+  method              = optional(string, "native_grant")    # or "attribute_role" (fallback)
   sensitivity_values  = optional(list(string))    # static dims; required unless label = "sensitivity"
   regulations         = optional(set(string), [])
   domains             = optional(list(string))    # static domain restriction when label != "domain"
   trusted_tag_sources = optional(list(string), []) # SAML/OIDC provider or role ARNs allowed to set the key
+  require_session_tags = optional(map(list(string)), {}) # further tag key -> allowed values, ANDed (D4)
+  access              = optional(string, "read")    # "read" (SELECT + DESCRIBE) or "describe" (xrgu.9)
+  row_filter = optional(object({                    # native_grant + read only (FR-020)
+    expression = string                             # PartiQL subset; may use ${context.iam.<tag key>}
+    columns    = map(string)                        # column name -> type, e.g. { employee_id = "string" }
+  }))
 })), {})
 ```
 
@@ -470,7 +509,19 @@ message naming the tenant, mapping, and value. A mapping fails when:
 - a tag value or key is empty, or the `values` map is empty;
 - **row-filter bypass**: an eligible principal is a row-filtered reader's principal. It mirrors
   the existing writer and steward rule, because union semantics would bypass the filter;
-- `trusted_tag_sources` entries are not SAML or OIDC provider ARNs, or role ARNs.
+- `trusted_tag_sources` entries are not SAML or OIDC provider ARNs, or role ARNs;
+- a `require_session_tags` key fails the key rules above or equals the mapping's
+  `session_tag_key`, or its value list is empty or holds an empty value;
+- `access` is not `read` or `describe`;
+- `row_filter` is set when `method` is not `native_grant` or `access` is `describe`; its `columns`
+  is empty or names a type outside the RLS attachment types; its `expression` is longer than
+  2,048 characters; or a `${context.iam.<key>}` it references starts with `aws:` or `lakehouse:`.
+  Referenced keys join `abac_mapped_tag_keys`, so trust fragments protect them (FR-020);
+- an eligible principal of a row-filter mapping is a static reader, a row-filtered reader, or an
+  eligible principal of another mapping with a different `row_filter` in overlapping zones
+  (union semantics, FR-020);
+- a mapping name is in both `attribute_mappings` and the tenant's `abac_attribute_mappings` entry,
+  or `abac_attribute_mappings` names a tenant that does not exist (see *Generated mappings input*).
 
 Scalability limits are enforced: at most 20 mappings per tenant and at most 100 tag values per
 mapping.
@@ -486,12 +537,15 @@ for `attribute_role` mappings:
 - The trust policy (`data.aws_iam_policy_document.abac_trust`) has three statements:
   1. **Allow** `sts:AssumeRole` and `sts:SetSourceIdentity` for `Principal.AWS` = the eligible
      principals, with the condition `StringEquals aws:PrincipalTag/<key>` = the tag values whose
-     translation includes this label value.
+     translation includes this label value. Each `require_session_tags` key adds
+     `StringEquals aws:PrincipalTag/<K2>` = its values; IAM ANDs condition keys, so attribute roles
+     can carry a conjunction too.
   2. **Deny** `sts:TagSession` for the same principals when
-     `ForAnyValue:StringEquals aws:TagKeys` contains any mapped key of the tenant, so no session
+     `ForAnyValue:StringEquals aws:TagKeys` contains any mapped or required key of the tenant, so no session
      can bring or override a mapped key.
   3. **Deny** `sts:AssumeRole` when `aws:PrincipalTag/<key>` is absent (`Null = true`), as
-     defense in depth.
+     defense in depth. There is one such statement per mapped and required key, because
+     condition keys in one statement are ANDed.
   4. **Conditional, decided by S7 and D1**: when every entry in the mapping's
      `trusted_tag_sources` is an IAM SAML or OIDC provider ARN and S7 confirms the key, the Allow
      statement adds `StringEquals aws:FederatedProvider` = those providers.
@@ -501,7 +555,8 @@ for `attribute_role` mappings:
 - `aws_lakeformation_permissions` × 2, reusing the reader grant shape:
   - `DESCRIBE` on databases (tenant term and zones);
   - `SELECT` and `DESCRIBE` on tables, with the expression tenant term + zones + driven label =
-    the value + static dimensions + the row-filter exclusion keys.
+    the value + static dimensions + the row-filter exclusion keys. With `access = "describe"`, it
+    is `DESCRIBE` only.
   - These are produced by merging synthetic entries into `local.reader_grants`, so the existing
     resources and roll-up logic are reused. There is no second copy of the expression builder.
   - For `label = "regulation"`, the driven regulation key is `["no","yes"]` and the others are
@@ -539,10 +594,13 @@ for `attribute_role` mappings:
 
 **Native grants** (made by the reconciler, never grantable):
 
-- Tables: `SELECT` on `TableWithColumns` (the matching columns) and `DESCRIBE` on the table.
+- Tables: `SELECT` on `TableWithColumns` (the matching columns) and `DESCRIBE` on the table. With
+  `access = "describe"`, only `DESCRIBE` on the table.
 - Databases: `DESCRIBE` on each tenant database in the mapping zones, with the same condition (all
   tag values of the mapping).
-- The principal is each eligible principal (R3), and the condition is built per R1.
+- The principal is `<account>:IAMPrincipals` (R3 outcome). The condition is built per R1, prefixed
+  with the tenant's eligibility term, so one grant per resource covers every eligible principal.
+- Row filters: RLS policies and attachments per step 4a.
 
 **Operator-owned eligible principals** (FR-013):
 
@@ -550,12 +608,20 @@ for `attribute_role` mappings:
   principal:
   - allow `sts:TagSession` only from the declared `trusted_tag_sources`, with
     `aws:RequestTag/<key>` present;
-  - deny `sts:TagSession` with any mapped key from any other principal;
-  - mark the mapped keys non-transitive.
+  - deny `sts:TagSession` with any mapped, required, or row-filter key from any other principal;
+  - deny `sts:TagSession` with the reserved eligibility key `lakehouse:abac-eligible:*` from every
+    principal (R3 outcome);
+  - mark the mapped and required keys non-transitive.
+
+  Under the default `native_grant`, the eligible role is the only barrier against a self-set tag
+  (D15), so the FR-017 self-tag cases against it are a release gate.
 
   It follows the existing `verify/docs/persona-trust-statement.json` pattern.
 - A `check` block reads `data.aws_iam_role` for each eligible principal and warns (it does not
   fail) when the trust policy allows `sts:TagSession` to a principal outside `trusted_tag_sources`.
+  It also warns when a principal of a `native_grant` mapping lacks the IAM tag
+  `lakehouse:abac-eligible:<tenant> = true`. A new output, `abac_eligibility_tag`, gives the key and
+  value per tenant.
   - The data source is **scoped inside the check**, so a missing role is a warning, not a plan
     failure (analysis C2).
   - A `check` holds one scoped data source, so the tenant calls a small internal submodule
@@ -578,6 +644,40 @@ reconciler (analysis S1):
 
   No other principal in the account gains key use through SQS. Operators who read the DLQ use the
   existing key-administrator access.
+
+**Generated mappings input** (FR-001, D2 in `authztools-integration.md`):
+
+- `abac_attribute_mappings` is `map(map(<mapping object>))`, default `{}`: tenant name, then
+  mapping name, then the same object as `attribute_mappings`. It matches what
+  `authztools translate lakehouse-abac` emits, including `require_session_tags`.
+- Both entry points declare it with the same type. The root passes each tenant
+  `{ (name) = try(var.abac_attribute_mappings[name], {}) }`. A standalone tenant takes the file
+  directly and uses only its own entry.
+- The tenant module works on `merge(var.tenant.attribute_mappings, <own generated entry>)`. Every
+  FR-004 validation ranges over that merged map inline, as a cross-variable validation
+  (Terraform >= 1.9), so generated mappings get exactly the same checks. Extra rules:
+  - a mapping name in both maps fails;
+  - a tenant key other than the tenant's own fails in the tenant module;
+  - a tenant key not in `var.tenants` fails at the root.
+- The `attribute_mappings` output marks each mapping `source = "configured"` or `"generated"`.
+- **Loading generated files.** Terraform auto-loads `*.auto.tfvars.json` only from the root module
+  directory, not from subdirectories such as `tenants/`. When several files set the same variable,
+  the last one loaded wins whole; maps are not merged. So authztools' per-tenant files
+  (`tenants/<tenant>.abac.auto.tfvars.json`) cannot simply be dropped in. The README and
+  `examples/complete` show the consumer merging them in the root configuration:
+
+  ```hcl
+  locals {
+    abac_files = fileset("${path.root}/tenants", "*.abac.auto.tfvars.json")
+    abac_attribute_mappings = merge([
+      for f in local.abac_files :
+      jsondecode(file("${path.root}/tenants/${f}")).abac_attribute_mappings
+    ]...)
+  }
+  ```
+
+  A standalone tenant passes its one file with `-var-file`. Verifying each file's attestation
+  before `terraform plan` is the deployment pipeline's job (D11), not the module's.
 
 **Attribute role budget** (analysis F1):
 
@@ -638,6 +738,8 @@ tenants = {
         eligible_principals = ["arn:aws:iam::111122223333:role/analyst-federated"]
         sensitivity_values  = ["public", "internal"]
         trusted_tag_sources = ["arn:aws:iam::111122223333:saml-provider/corp-idp"]
+        # method defaults to native_grant; employees only (a conjunction, D4)
+        require_session_tags = { Employment = ["Employee"] }
       }
     }
   }
@@ -647,9 +749,9 @@ tenants = {
 ### Complexity Level
 
 - **Baseline**:
-  - `attribute_role` is the default and adds only IAM roles and LF grants, at no cost.
-  - `native_grant` adds the reconciler (Lambda, EventBridge, a DLQ, and logs), at about USD 0.10
-    a month per tenant.
+  - `native_grant` is the default and adds the reconciler (Lambda, EventBridge, a DLQ, and logs),
+    at about USD 0.10 a month per tenant.
+  - `attribute_role`, the fallback, adds only IAM roles and LF grants, at no cost.
   - The same security floor applies in every tier: trust denies, fail-closed behavior, and the
     harness.
 - **Enhanced**: adds shorter sessions (1 h), 365-day reconciler logs, and the reconciler alarm.
@@ -748,7 +850,7 @@ is per tenant and must behave identically in standalone deployments. The reconci
 submodule, because it is a distinct responsibility with its own runtime code, and the tenant
 module instantiates it conditionally (`count`).
 
-## Sandbox Confirmation (first implementation task, S1–S7)
+## Sandbox Confirmation (first implementation task, S1–S9)
 
 These run in sandbox account `492637581429` before the dependent tasks. Results go in
 `sandbox-results.md`.
@@ -771,7 +873,8 @@ These run in sandbox account `492637581429` before the dependent tasks. Results 
 6. **S6**: Check that a non-admin principal with grantable LF-TBAC `SELECT` and `DESCRIBE` can make
    conditioned named-resource grants within that scope, and is refused outside it.
 
-7. **S7** (attribute-role trust, the default method). Check that:
+7. **S7** (session-tag trust: attribute roles, and the operator-owned eligible roles that the default
+   `native_grant` relies on; D15). Check that:
    - an eligible session with a non-transitive mapped tag can assume a candidate attribute role
      (the `modules/abac-trust-policy` statements);
    - a session with a non-matching value is denied;
@@ -779,10 +882,55 @@ These run in sandbox account `492637581429` before the dependent tasks. Results 
    - an eligible session that self-assumes its own role with a mapped tag cannot then reach the
      attribute role, when the eligible role trust follows `abac_trust_statements`;
    - `aws:FederatedProvider`, when present, can restrict the chained call to an IAM SAML or OIDC
-     provider. This decides D1.
+     provider. This decides D1;
+   - under the default `native_grant`, a principal allowed `sts:TagSession` cannot assume the
+     eligible role with a self-set mapped or required key (for example `EmployeeId` or
+     `Department`), directly or by role chaining from an eligible session, when the eligible role's
+     trust follows `abac_trust_statements`. Record the result without the fragment too. With it,
+     the denial is the FR-013 release gate.
 
-**If S1 or S6 fails**: implement `attribute_role` fully. Add a validation that rejects
-`native_grant` with a message naming the sandbox finding, and propose a spec amendment through
+8. **S8** (per-user row filters, D6). **Run 2026-12-31** through the Lake Formation API in sandbox
+   `492637581429`, with a temporary data-lake-admin entry and full cleanup (settings restored
+   and verified). Access was evaluated with `AnalyzeAccess` and simulated session tags
+   (`ContextAttributes`); an Athena query from a real tagged session is still pending (needs local
+   credentials).
+
+   | Probe | Result |
+   |---|---|
+   | RLS policy `employee_id = ${context.iam.EmployeeId}` (dynamic user attribute) | Accepted, status `VALID` |
+   | Same policy attached through an LF-tag expression (`ResourceType = TABLE`) to the eligible role, no condition | Accepted; `AnalyzeAccess` returns row filter `employee_id = 'e1'` for a session tagged `EmployeeId=e1` |
+   | RLS attachment with a `Condition`, to a role principal or on an LF-tag resource | Rejected ("Condition attribute cannot be passed for the principal type: IAM_ROLE"; "attribute expressions for TBAC resources not supported") |
+   | Data cells filter row expression with `${context.iam.EmployeeId}` | Rejected ("cannot be parsed"): dynamic attributes are RLS-only |
+   | Default RLS policy `FALSE` on a table | Accepted. Not usable by the module: a default applies to every principal with SELECT, static personas included |
+
+   **Conclusion**: per-user row filters need **no per-value filters**. One RLS policy per row rule,
+   with a dynamic attribute, attached by LF-tag expression to each eligible role. A missing tag
+   resolves to `NULL` and matches no rows (fail closed). RLS policies are additive with each other
+   and with data cells filter row filters (union), so the row-filter-bypass rule (T014 rule 14)
+   still applies. No CloudFormation resource type was found for RLS policies; Terraform provider
+   support is unverified. Until a provider supports them, the reconciler would manage them.
+
+   **Found while running S8, affecting S1 and R3** (same session, `AnalyzeAccess`):
+
+   | Probe | Result |
+   |---|---|
+   | `GrantPermissions` with a `Condition` to a role ARN | **Rejected**: "Condition attribute cannot be passed for the principal type: IAM_ROLE". S1's first check fails at the API |
+   | `Condition` naming the caller's ARN (`context.iam.principalArn`, `context.aws.principalArn`, `principal == …`) | **Rejected**: "Unsupported condition expression". R3's fallback fails |
+   | Grant to `IAMPrincipals` with only the mapped-tag condition | Accepted, but **any** role with the tag gets SELECT (violates FR-007) |
+   | Grant to `IAMPrincipals` with mapped tag **and** an eligibility tag (`hasTag("lakehouse-eligible")`) | Accepted; eligible role allowed, other tagged role denied |
+
+   Under the decision rule below, `native_grant` as specified cannot meet FR-007. Decision
+   (2026-12-31): keep `native_grant`, with grants to `IAMPrincipals` and the reserved eligibility
+   tag in every condition (R3 outcome, FR-007 amended).
+9. **S9** (describe-only mappings, bead `awslkhs-xrgu.9`). Check with `AnalyzeAccess`, and from
+   Athena, that a `DESCRIBE`-only grant (LF-tag expression, and conditioned to `IAMPrincipals`)
+   makes the table visible, what column metadata `glue:GetTable` returns for columns outside any
+   `SELECT` scope, and that every `SELECT` is denied. If metadata of columns above the mapping's
+   sensitivity leaks, restrict `access = "describe"` to tables (no column labels above the
+   mapping) and record it.
+
+**If S1 or S6 fails**: implement `attribute_role` fully and make it the default. Add a validation
+that rejects `native_grant` with a message naming the sandbox finding, and propose a spec amendment through
 `/iac.clarify`.
 
 **If S7 shows that transitive mapped tags are blocked**: keep the Deny. Document non-transitive
@@ -815,11 +963,13 @@ covers the transitive case as an expected denial.
 |-----------|------------|-------------------------------------|
 | Runtime component (reconciler Lambda) applying LF grants outside Terraform state | FR-011 requires the native attribute grant method (clarification Q3). No provider (aws 6.75.0, awscc 1.112.0) or CloudFormation exposes `Condition`, and native grants must follow table create, drop, and relabel within 5 minutes, which Terraform cannot do. | A `terraform_data` + AWS CLI `local-exec` cannot react to table changes or heal drift, and needs the CLI on every runner. Offering only `attribute_role` contradicts Q3. |
 | New provider `hashicorp/archive` | Packages the reconciler source and the generated `desired.json` deterministically. | A prebuilt zip committed to the repo cannot carry per-tenant desired state. Passing the state as Lambda environment variables hits the 4 KB limit at the scalability targets. |
-| New IAM roles per (mapping, label value) | The default `attribute_role` method needs a distinct LF principal per label value to keep LF-TBAC (auto-coverage, column roll-up) with no compute. | One role per tag value would grow with tag values instead of label values. Using `native_grant` for everything would bring the reconciler cost and the S1 risk to every tenant. |
+| New IAM roles per (mapping, label value) | The `attribute_role` fallback needs a distinct LF principal per label value to keep LF-TBAC (auto-coverage, column roll-up) with no compute. | One role per tag value would grow with tag values instead of label values. Dropping `attribute_role` would leave no method if S1 or S6 fails, or where conditioned grants are unavailable. |
 | Platform key policy and deployer grants by naming pattern (`<prefix>-*-abac-reconciler`) | The root writes the key policy and deployer policy but cannot see standalone tenants' reconcilers. | Per-tenant keys would add USD 1 a month per tenant and break the shared-key model. Naming is enforced by a validation in `modules/abac-reconciler`. |
 | New tenant input `attribute_mappings` | FR-001 and FR-002 require tenant-declared mappings in both entry points. It is optional, defaults to `{}`, and a tenant without mappings plans exactly as v0.5.0. | Separate per-mapping variables would break the data-driven tenant model (principles: tenants are data-driven inputs). |
+| New input `abac_attribute_mappings` (root and tenant) | FR-001 (amended) requires mappings from a machine-generated input, such as authztools output, in both entry points, with the same validations. It is optional and defaults to `{}`. | Asking consumers to splice generated JSON into `var.tenants` would mix generated and hand-written config in one value, so neither a collision check nor the `source` marker would be possible. |
 | New root input `abac_config` | Gives the IAM role budget (F1), the trust-size limit (F2), and `environment_type = None` overrides for session, log-retention, and schedule defaults (C1). Every field is optional and bounded by validations. | Hard-coded limits would fail accounts with raised quotas. Spreading the fields across existing `*_config` objects would mix unrelated concerns. |
 | Reconciler supporting resources: execution role and policy, log group, DLQ and queue policy, two EventBridge rules with targets and permissions, a Lambda event-invoke config, the invocation, three alarms, and three grantable LF scope grants | Needed by FR-011 (native method), the NFR Performance (5-minute event path), and NFR Availability (schedule, retries, DLQ, staleness alarm). The principles require explicit log groups and encrypted queues. | No subset meets the 5-minute SLO and fail-closed recovery together. They exist only when a tenant has a `native_grant` mapping. |
 | Submodule `modules/abac-eligible-check` | FR-013 asks for a warning about the trust of operator-owned eligible roles. A scoped data source in a `check` is the only way to read a role that may not exist without failing the plan, and a `check` holds just one scoped data source, so `for_each` needs a module. | A top-level `data.aws_iam_role` fails the plan when a role is missing (analysis C2). |
 | Attribute-role inline policies (`aws_iam_role_policy.abac`) | The module owns the attribute roles, so it attaches the existing reader persona document itself (FR-008). | Leaving them unattached, as with operator-owned personas, would make the roles unusable. |
+| RLS policies and attachments made by the reconciler (FR-020) | Per-user row filters need RLS dynamic attributes (S8). No Terraform or CloudFormation resource exists, so the reconciler, which already exists for native mappings, manages them by name prefix. | Per-value data cells filters would grow with the number of identities, which the NFR Scalability forbids, and cannot reference session tags. |
 | Named-resource grants (native method) | Lake Formation ABAC cannot use LF-tag policies (R2). The reconciler is limited to the tenant term by its grantable scope. | There is no tag-policy alternative for conditioned grants. |

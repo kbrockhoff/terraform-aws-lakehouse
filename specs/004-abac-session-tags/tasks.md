@@ -58,7 +58,7 @@ networking holds the tenant mapping contract instead, because every later tier d
 ## Phase 1: Sandbox Confirmation and Setup
 
 **Purpose**: Confirm the undocumented AWS behaviors that the `native_grant` method (S1–S6) and the
-default `attribute_role` trust (S7) depend on, then add the shared defaults and provider. Design changes found here are recorded in
+session-tag trust (S7) depend on, then add the shared defaults and provider. Design changes found here are recorded in
 `plan.md` before Phase 2 starts.
 
 - [ ] T001 Create `specs/004-abac-session-tags/sandbox-results.md` with one section for each plan
@@ -98,6 +98,13 @@ default `attribute_role` trust (S7) depend on, then add the shared defaults and 
   unchanged. This decides plan R5: marker, or the DynamoDB ledger fallback. Also record whether any `context` attribute exposes
   the principal ARN: try `context.iam.principalArn` and the variants listed in
   `aws lakeformation analyze-access` output. This decides R3.
+
+  **Already found by S8 (plan, 2026-12-31)**: a role-ARN principal with a condition is rejected,
+  and no condition can reference the ARN. Run the Athena checks with the grant to
+  `<account>:IAMPrincipals`, the condition prefixed with the eligibility term for tenant `s`
+  (`lakehouse:abac-eligible:s = true`), and that IAM tag on `abac-s-eligible` only. Record whether
+  the role's IAM tag appears in `principalTags` for a real session, and that `abac-s-other` with
+  `Department=Finance` is denied.
 - [ ] T004 Sandbox item **S2**. Deploy a one-line scratch Lambda on `python3.13` `arm64` that prints
   `boto3.__version__`. It also calls `botocore` model introspection to check that the
   `GrantPermissions` input shape has a `Condition` member. Record the result. If `Condition` is
@@ -128,7 +135,7 @@ default `attribute_role` trust (S7) depend on, then add the shared defaults and 
      with grant option through an LF-tag expression covering `s_domain=finance`. As that role:
      - make the S1 conditioned grant on `t_fin`, which must succeed;
      - make it on `t_mkt`, which must fail.
-- [ ] T008 Sandbox item **S7** (the default `attribute_role` trust; analysis S3, S4). In the T002
+- [ ] T008 Sandbox item **S7** (session-tag trust; analysis S3, S4; D15). In the T002
   scratch configuration, add a role `abac-s-attr` whose trust is the rendered
   `modules/abac-trust-policy` statements. Write them by hand for now, to the plan Security text,
   with eligible principal = `abac-s-eligible`, `tag_key = Department`, and
@@ -147,13 +154,27 @@ default `attribute_role` trust (S7) depend on, then add the shared defaults and 
      created, whether `aws:FederatedProvider` is present on the chained call and can restrict it.
      If neither is available, record "unverified" and keep D1 at "provenance at the eligible
      principal".
+  6. under the default `native_grant` (D15): a scratch role `abac-s-tagger` with
+     `sts:TagSession` permission assumes `abac-s-eligible` directly with self-set
+     `EmployeeId=other` and `Department=Finance`, and an `abac-s-eligible` session chains into
+     `abac-s-eligible` with the same tags. Record both, with and without the
+     `abac_trust_statements` fragment on `abac-s-eligible`. With the fragment both must be denied;
+     this is the FR-013 release gate.
 
   Record every result in the S7 section of `specs/004-abac-session-tags/sandbox-results.md`.
+- [ ] T080 Sandbox item **S9** (describe-only mappings, plan S9). In the T002 scratch setup, grant
+  `DESCRIBE` only on `t_fin`: once through an LF-tag expression to `abac-s-eligible`, once to
+  `IAMPrincipals` with the eligibility condition. Check with `aws lakeformation analyze-access` and
+  from Athena that the table is listed, record which column metadata `glue:GetTable` returns
+  (including the `s_sens=restricted` column), and that `SELECT` is denied. Record the result in
+  `sandbox-results.md` under S9.
 - [ ] T009 Record the T003–T008 results in `specs/004-abac-session-tags/sandbox-results.md` and fill
   in its *Decision* section.
   - **If S1 or S6 failed**: update `plan.md`, Research Findings R3 and Complexity Tracking,
     following the decision rule.
-    - Skip T024–T032 entirely.
+    - Skip T024–T032, T069, T074, and T076 entirely, drop `row_filter` from T075 and the row-filter
+      cases from T079, and make `attribute_role` the schema default (T014
+      rule 12, spec FR-011).
     - Skip only the native-only parts of these tasks:
       - T033: `reconciler_function_arn` is always null;
       - T037: no reconciler cost line;
@@ -244,7 +265,8 @@ the normalized locals defined here.
       `^arn:aws[a-z-]*:iam::${var.platform.account_id}:(role|user)/[^*?]+$`. Identity-store
       principals are rejected by this pattern (spec Assumptions);
   12. `method` is not in `["attribute_role","native_grant"]`. If T009 rejected `native_grant`,
-      only `attribute_role` is allowed, and the message cites `sandbox-results.md`;
+      only `attribute_role` is allowed, and the message cites `sandbox-results.md`. The schema
+      default is `native_grant` (D13); if T009 rejected it, the default is `attribute_role`;
   13. two mappings drive the same `label` from different `session_tag_key`s and their
       `eligible_principals` intersect (ambiguous derivation). The message names both mappings;
   14. an eligible principal is the principal of any reader named in `var.tenant.row_filters`
@@ -281,6 +303,26 @@ the normalized locals defined here.
     `substr("${local.name_prefix}-${var.name}-abac-${mapping}-${slug(label_value)}", 0, 55)`
     plus `-${substr(md5(key),0,8)}` when it was truncated. Here `slug` lowercases and replaces
     characters outside `[a-z0-9-]` with `-`.
+- [ ] T066 Edit `modules/tenant/variables.tf` and the root `variables.tf` to add
+  `require_session_tags = optional(map(list(string)), {})` to the mapping object (plan Security, D4).
+  Add T014-style validations: each key passes rules 1 and 2, differs from `session_tag_key`, and has
+  a non-empty list of non-empty values. In `modules/tenant/locals.tf`, carry `require_session_tags`
+  into `abac_mappings` and `abac_role_entries`, and add its keys to `abac_mapped_tag_keys`.
+- [ ] T067 Add `variable "abac_attribute_mappings"` (`map(map(<mapping object>))`, default `{}`) to
+  the root `variables.tf` and `modules/tenant/variables.tf` (plan *Generated mappings input*, FR-001,
+  D2). Root: pass each tenant `{ (name) = try(var.abac_attribute_mappings[name], {}) }`, and
+  validate that every key is in `var.tenants`. Tenant: rewrite the T014 and T066 validations to range
+  over `merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {}))`, and
+  add rules: no mapping name in both maps, and no key other than `var.name`. Point `abac_mappings`
+  in `locals.tf` at the merged map, recording `source = "configured" | "generated"`.
+- [ ] T075 Edit `modules/tenant/variables.tf` and the root `variables.tf` to add `access`
+  (default `"read"`) and `row_filter` to the mapping object (plan Security), with the plan's
+  validations: `access` values; `row_filter` only with `native_grant` and `read`; non-empty
+  `columns` with RLS attachment types; expression length at most 2,048; referenced
+  `${context.iam.<key>}` not `aws:` or `lakehouse:`; and the union rule (an eligible principal of a
+  row-filter mapping is not a static reader, a row-filtered reader, or an eligible principal of
+  another mapping with a different filter in overlapping zones). In `locals.tf`, add referenced keys
+  to `abac_mapped_tag_keys` and carry `access` and `row_filter` into the normalized locals.
 - [ ] T017 Run `make check` and `make test-validation`. Existing validation tests must still pass.
   This is the foundation checkpoint.
 
@@ -291,7 +333,7 @@ exist.
 
 ## Phase 3: Identity Tier (Attribute Roles, FR-005, FR-006, FR-008 to FR-010, FR-012)
 
-**Purpose**: The default `attribute_role` method: IAM roles, their trust, their read-only policy,
+**Purpose**: The `attribute_role` fallback method: IAM roles, their trust, their read-only policy,
 and their LF-tag grants.
 
 - [ ] T018 [P] Create the pure-data submodule `modules/abac-trust-policy/` (from T010):
@@ -357,6 +399,15 @@ and their LF-tag grants.
 - [ ] T022 Edit `modules/tenant/abac.tf` to add the `sts:SourceIdentity` passthrough. The trust
   statement allows `sts:SetSourceIdentity` (T018), so a source identity set at federation survives
   role chaining into the attribute role (FR-015, plan R9). Comment the reason.
+- [ ] T068 Edit `modules/abac-trust-policy/` to add `required_tags` (`map(list(string))`, default
+  `{}`). **AllowEligibleWithMappedTag** adds `StringEquals aws:PrincipalTag/<K2>` per key;
+  **DenyMappedSessionTags** covers the required keys (passed in `mapped_tag_keys` by T066); add one
+  **DenyWithoutRequiredTag** `Null` statement per required key. Pass `each.value.require_session_tags`
+  from `module "abac_trust"` in `modules/tenant/abac.tf`. The T019 trust-size precondition covers the
+  larger document.
+- [ ] T077 Edit the synthetic `reader_grants` entries from T021 so an `attribute_role` mapping with
+  `access = "describe"` gets `DESCRIBE` only on tables (databases unchanged). Add a plan-only
+  assertion to T043's test list.
 - [ ] T023 Run `make check` and `make lint`. This is the identity checkpoint.
 
 **Checkpoint**: Attribute roles plan with correct trust, policy, and LF-tag grants. Tenants without
@@ -549,6 +600,27 @@ mappings are unchanged.
   `cd modules/abac-reconciler/src && python3 -I -m unittest -v test_reconciler.py`. It fails with a
   message when `python3` is missing. Make `test` depend on it. Add `bandit -r modules/abac-reconciler/src -x test_reconciler.py`
   to `lint`. A missing tool fails with an install hint and does not count as a skip that passes.
+- [ ] T069 Edit the T024 `abac_desired_state` to carry each native mapping's `require_session_tags`,
+  and `modules/abac-reconciler/src/reconciler.py` to AND them into the condition (plan R1): per key,
+  `context.iam.principalTags.hasTag("K2") && [..].contains(context.iam.principalTags.getTag("K2"))`,
+  placed before the ownership marker. In `test_reconciler.py`, add cases: two required keys, the
+  marker still parsed with required tags present, and a change to required values replacing (revoke,
+  then grant) the conditioned grants.
+- [ ] T074 Edit `reconciler.py` and `test_reconciler.py` for the R3 outcome (FR-007 amended):
+  `desired_grants` grants to `<account>:IAMPrincipals`, one grant per (mapping, resource), not per
+  eligible principal; `cedar_condition` takes the tenant and always starts with the eligibility
+  term for `lakehouse:abac-eligible:<tenant>`, before the mapped and required tags and the marker;
+  `access = "describe"` mappings get `DESCRIBE` only. Tests: the eligibility term is present and
+  first; two eligible principals produce one grant; the marker still parses.
+- [ ] T076 Add RLS management to `reconciler.py` (plan Compute step 4a, FR-020): ensure policy
+  `<prefix>-<tenant>-abac-<mapping>` with the mapping's expression and columns (update it when they
+  change), and one LF-tag-expression attachment per eligible principal (tenant term + mapping
+  zones). List the tenant's policies by name prefix; detach and delete the extra ones; `revoke_all`
+  removes all. Extend the T027 execution role with `lakeformation:CreateRLSPolicy`,
+  `UpdateRLSPolicy`, `DeleteRLSPolicy`, `GetRLSPolicy`, `ListRLSPolicies`, `AttachRLSPolicy`,
+  `DetachRLSPolicy`, and `ListRLSPolicyAttachments`, and the T038 deployer if Terraform calls any.
+  Tests: create, update on expression change, extra attachment removed, `revoke_all`, and a filter
+  never attached as a default policy.
 - [ ] T032 Run `make test-abac-reconciler`, `make check`, and `make lint`. This is the reconciler
   checkpoint.
 
@@ -580,6 +652,14 @@ deployer permissions.
     mapped key.
 
   Copy the format of `verify/docs/persona-trust-statement.json` in the output description.
+- [ ] T070 Edit `output "attribute_mappings"` from T033 to add `require_session_tags` and `source`
+  (`configured` or `generated`) per mapping (FR-016), and the T034 `abac_trust_statements` to cover
+  the required keys.
+- [ ] T078 Edit the T034 `abac_trust_statements` to deny `sts:TagSession` with
+  `lakehouse:abac-eligible:*` from every principal, and the T035 check to warn when a `native_grant`
+  eligible principal lacks the IAM tag `lakehouse:abac-eligible:<tenant> = true` (read from the
+  scoped `data.aws_iam_role` tags). Add `output "abac_eligibility_tag"` (`{ key, value }`) to
+  `modules/tenant/outputs.tf` and aggregate it at the root in T036.
 - [ ] T035 Add a `check "abac_eligible_trust"` block in `modules/tenant/abac.tf`, with a
   **scoped** data source inside it: `data "aws_iam_role" "eligible"`. A `check` block allows only
   one scoped data source, so iterating over roles needs one `check` per role. Generate them with a
@@ -723,6 +803,12 @@ deployer permissions.
 - [ ] T045 [P] Edit `test/tenancy_test.go` so the type-parity test covers `attribute_mappings`, and
   `test/deployer_test.go` so it asserts the new statements and that no new statement has
   `Resource: "*"` except the documented ones.
+- [ ] T071 Add a generated-input case to `examples/complete`: a `tenants/sales.abac.auto.tfvars.json`
+  in the authztools shape (including `require_session_tags`), loaded by the plan's `fileset` locals
+  block. In `test/abac_test.go`, assert it plans identically to the same mapping written in
+  `attribute_mappings`, in both entry points. In `test/validation_test.go`, add cases for the T066
+  and T067 rules (name in both maps, unknown tenant key, required key equal to the session key,
+  empty required values).
 - [ ] T046 Add the `test-abac` target to `Makefile`
   (`go test -run 'TestAbac' ./...` in `test/`, with the same flags as existing targets) and add it
   to `help`. Run `make test-abac`, `make test-validation`, `make test-tenancy`, and
@@ -822,6 +908,21 @@ with the user's go-ahead.
     the same table (NFR Performance).
 
   Each case carries `rule:` text citing the FR.
+- [ ] T072 Edit `verify/fixture/abac.tf` and `verify/matrix/full.yaml` to give the `abac_ng` mapping
+  a required tag (`Employment = ["Employee"]`) and add cases (FR-017, D15):
+  - a session without `Employment`, or with `Employment=Contractor`, reads nothing through the
+    mapping;
+  - a self-set `EmployeeId` or `Department` on the eligible role, directly or chained, is denied
+    when the role follows `abac_trust_statements`. A grant here fails the run (FR-013 release gate).
+- [ ] T079 Edit `verify/fixture/abac.tf`, the seed, and `verify/matrix/full.yaml` (FR-017, FR-007,
+  FR-020): tag the `abac_ng` eligible role with `lakehouse:abac-eligible:<tenant> = true`; give one
+  native mapping a row filter `employee_id = ${context.iam.EmployeeId}` over a seeded table with an
+  `employee_id` column and a second table without it; add a describe-only mapping. Cases:
+  - a role with the mapped tag but no eligibility tag reads nothing;
+  - a session that sets the eligibility key as a session tag is denied by the trust fragment;
+  - `EmployeeId=e1` reads only `e1` rows; no `EmployeeId` reads no rows; the table without the
+    column returns no rows;
+  - the describe-only mapping lists the table and every `SELECT` is denied.
 - [ ] T053 Edit `verify/internal/matrix/matrix.go`, `matrix_test.go`, and `testdata/full_valid.yaml`
   so the new ops and personas validate. Update `verify/matrix/embed_test.go` counts. Run
   `make test-verify`.
@@ -860,6 +961,15 @@ audit, and teardown.
   Also extend **Audit Trail Prerequisites** with the STS events and a CloudTrail Lake / Athena
   correlation query from `AssumeRoleWithSAML.principalTags` to `GetDataAccess` by `accessKeyId`
   (FR-015).
+- [ ] T073 [P] Edit `README.md` to add **Generated Mappings** (FR-001, D2): the
+  `abac_attribute_mappings` shape, the `fileset` locals block for several tenant files (Terraform
+  neither auto-loads `tenants/*.auto.tfvars.json` nor merges a variable across files), `-var-file`
+  for a standalone tenant, verifying attestations before plan, and never editing the files by hand.
+  Document `require_session_tags` and that `native_grant` is the default. Also document: the
+  reserved eligibility tag `lakehouse:abac-eligible:<tenant> = true` and the SCP prerequisite
+  (deny `sts:TagSession` with `lakehouse:*`; limit `iam:TagRole`/`iam:UntagRole` on that key);
+  `row_filter` with dynamic attributes, its fail-closed behaviour and union rule; and
+  `access = "describe"`.
 - [ ] T058 [P] Create `modules/abac-reconciler/README.md`: purpose, triggers, idempotency, the
   fail-closed behavior, the destroy-time revoke and how to recover from a failed one, and the DLQ
   and alarm runbook. Add terraform-docs markers.
@@ -896,6 +1006,11 @@ audit, and teardown.
 - **Phase 7 (Harness)** depends on Phases 3 and 4 for the modules it sources, and on Phase 6 being
   green. T055 needs the user's approval for the sandbox apply.
 - **Phase N (Polish)** depends on all of the above. T062–T064 run last, in order.
+- **Amendment tasks (2026-12-31, `authztools-integration.md`)**: T066 and T067 run after T016 and
+  before T017. T068 follows T018 and T019. T069 follows T025 and T026. T070 follows T033 and T034.
+  T071 follows T041–T043. T072 runs with T047–T052, and T073 with T056. After S8 (2026-12-31):
+  T080 runs with T003–T008; T075 after T067; T077 after T021; T074 and T076 after T069; T078
+  after T034 and T035; T079 with T072.
 
 ### Provisioning Order Inside a Tenant Apply
 
@@ -954,7 +1069,9 @@ session and log defaults.
 ## Notes
 
 - [P] tasks touch different files and have no dependency within the phase.
-- The `native_grant` tasks (T024–T032, plus the native-only parts listed in T009) are conditional
+- T066–T073 were added on 2026-12-31 for the authztools integration (beads `awslkhs-xrgu.3`,
+  `.4`, `.6`, `.7`), and T074–T080 after sandbox S8 (beads `awslkhs-xrgu.1`, `.2`, `.9`). Their IDs are not in execution order; the Dependencies section places them.
+- The `native_grant` tasks (T024–T032, T069, plus the native-only parts listed in T009) are conditional
   on the T009 decision.
 - Commit after each phase checkpoint, using conventional commits, for example
   `feat(tenant): attribute mappings from session tags`. Commit only when the user asks.
