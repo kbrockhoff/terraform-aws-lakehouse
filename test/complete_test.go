@@ -463,6 +463,35 @@ func TestCompleteExampleSecurityControls(t *testing.T) {
 	}
 	assert.GreaterOrEqual(t, bucketPolicyDocs, 4, "zone, dedicated, shared results, and tenant results policies")
 
+	// The platform key lets the account use it through SQS only for the ABAC reconciler roles: no
+	// SQS statement may lack the aws:PrincipalArn condition (spec 004 T039, analysis S1)
+	sqsStatements := 0
+	for addr, statements := range policyDocStatements(plan) {
+		for _, sm := range statements {
+			vars := map[string][]string{}
+			for _, c := range list(sm["condition"]) {
+				cm := c.(map[string]interface{})
+				vars[cm["variable"].(string)] = strs(cm["values"])
+			}
+			viaSQS := false
+			for _, v := range vars["kms:ViaService"] {
+				viaSQS = viaSQS || strings.HasPrefix(v, "sqs.")
+			}
+			// Key policies only; the reconciler's own role policy uses the key through SQS by design
+			isKeyPolicy := regexp.MustCompile(`key_policy|kms`).MatchString(addr) && !strings.Contains(addr, "module.abac_reconciler")
+			if !viaSQS || !isKeyPolicy {
+				continue
+			}
+			sqsStatements++
+			require.Contains(t, vars, "aws:PrincipalArn", "%s: %v grants key use through SQS without a principal condition", addr, sm["sid"])
+			for _, arn := range vars["aws:PrincipalArn"] {
+				assert.Regexp(t, `:role/.+-\*-abac-reconciler$`, arn, "%s: only reconciler roles", addr)
+			}
+			assert.Contains(t, vars, "kms:CallerAccount", "%s", addr)
+		}
+	}
+	assert.Equal(t, 1, sqsStatements, "exactly the AbacReconcilerDlq statement")
+
 	// Every Lake Formation principal comes from the example's inputs or the caller (admin)
 	tfvars, err := os.ReadFile("../examples/complete/tenants.auto.tfvars")
 	require.NoError(t, err)

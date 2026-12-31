@@ -124,6 +124,36 @@ locals {
   # Calculate SNS requests based on CloudWatch alarms (720 = 24 hours * 30 days, assuming 1 alarm per hour)
   sns_requests_per_month = var.alarm_count * 720
 
+  # ABAC reconciler usage: about 3,000 scheduled runs (every 15 minutes) and 1,000 event runs a
+  # month, at 2 s and 256 MB on Arm, and about 50 MB of logs. Fallbacks are us-east-1 list prices
+  # (2026-12): $0.20 per million requests, $0.0000133334 per GB-second (first tier), $0.50 per GB
+  # ingested. The dead-letter queue stays within the SQS free tier, so its line is $0.
+  abac_reconciler_runs_per_month = 4000
+  abac_reconciler_gb_seconds     = local.abac_reconciler_runs_per_month * 2 * 0.25
+  abac_reconciler_log_gb         = 0.05
+  lambda_usage_types = {
+    requests   = "Request-ARM"
+    gb_seconds = "Lambda-GB-Second-ARM"
+  }
+  lambda_rate_defaults = {
+    requests   = "0.0000002"
+    gb_seconds = "0.0000133334"
+  }
+  lambda_rates = {
+    for k, default in local.lambda_rate_defaults : k => try(
+      one([
+        for d in flatten([
+          for t in values(jsondecode(data.aws_pricing_product.lambda[k].result).terms.OnDemand) : values(t.priceDimensions)
+        ]) : d.pricePerUnit.USD if d.beginRange == "0"
+      ]),
+      default
+    )
+  }
+  logs_ingestion_per_gb = try(
+    values(values(jsondecode(data.aws_pricing_product.logs_ingestion[0].result).terms.OnDemand)[0].priceDimensions)[0].pricePerUnit.USD,
+    "0.50"
+  )
+
   # Idle fixed monthly costs. Table buckets, S3 buckets, and workgroups have no idle charge; their
   # $0 lines show they were counted.
   costs = {
@@ -136,6 +166,13 @@ locals {
     s3_table_buckets    = var.table_bucket_count * 0
     s3_buckets          = var.s3_bucket_count * 0
     athena_workgroups   = var.athena_workgroup_count * 0
+    # Usage-based, but the reconciler runs on a schedule whatever the data does
+    abac_reconciler = var.abac_reconciler_count * (
+      local.abac_reconciler_runs_per_month * tonumber(local.lambda_rates.requests) +
+      local.abac_reconciler_gb_seconds * tonumber(local.lambda_rates.gb_seconds)
+    )
+    abac_reconciler_logs = var.abac_reconciler_count * local.abac_reconciler_log_gb * tonumber(local.logs_ingestion_per_gb)
+    abac_reconciler_dlq  = var.abac_reconciler_count * 0
   }
   # Rounded to cents to drop floating-point noise
   total_monthly_cost      = tonumber(format("%.2f", sum(values(local.costs))))

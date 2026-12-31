@@ -108,6 +108,30 @@ output "tenants" {
 }
 
 # ----
+# Attribute-based access (spec 004)
+# ----
+
+output "attribute_mappings" {
+  description = "Access review of each platform-applied tenant's attribute mappings (FR-016), keyed by tenant, then mapping. Empty when enabled = false."
+  value       = { for t, m in module.tenant : t => m.attribute_mappings }
+}
+
+output "abac_trust_statements" {
+  description = "Recommended trust-policy statements per eligible principal ARN (FR-013), keyed by tenant: a JSON array to append to the principal's trust policy. Empty when enabled = false."
+  value       = { for t, m in module.tenant : t => m.abac_trust_statements }
+}
+
+output "abac_eligibility_tags" {
+  description = "IAM tag ({ key, value }) each tenant's native_grant eligible principals must carry (FR-007), keyed by tenant. Empty when enabled = false."
+  value       = { for t, m in module.tenant : t => m.abac_eligibility_tag }
+}
+
+output "abac_reconciler_role_arns" {
+  description = "Reconciler roles the deployment adds to Lake Formation read-only admins. Where another deployment owns the account settings, add these to its governance_config.read_only_admin_principal_arns."
+  value       = var.enabled ? local.abac_reconciler_role_arns : []
+}
+
+# ----
 # Encryption
 # ----
 

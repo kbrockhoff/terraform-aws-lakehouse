@@ -30,6 +30,7 @@ No modules.
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_region"></a> [region](#input\_region) | AWS region | `string` | n/a | yes |
+| <a name="input_abac_reconciler_count"></a> [abac\_reconciler\_count](#input\_abac\_reconciler\_count) | Number of ABAC reconciler functions (spec 004 native\_grant method) to include in cost estimation | `number` | `0` | no |
 | <a name="input_alarm_count"></a> [alarm\_count](#input\_alarm\_count) | Number of CloudWatch alarms to include in cost estimation | `number` | `0` | no |
 | <a name="input_athena_workgroup_count"></a> [athena\_workgroup\_count](#input\_athena\_workgroup\_count) | Number of Athena workgroups (no idle charge; listed for completeness) | `number` | `0` | no |
 | <a name="input_cloudwatch_metric_count"></a> [cloudwatch\_metric\_count](#input\_cloudwatch\_metric\_count) | Number of CloudWatch custom metrics to include in cost estimation | `number` | `0` | no |

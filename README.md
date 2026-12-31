@@ -758,9 +758,13 @@ Live `verify-*` targets never run from `make validate` or `make test`. Sandbox r
 
 | Name | Description |
 | ---- | ----------- |
+| <a name="output_abac_eligibility_tags"></a> [abac\_eligibility\_tags](#output\_abac\_eligibility\_tags) | IAM tag ({ key, value }) each tenant's native\_grant eligible principals must carry (FR-007), keyed by tenant. Empty when enabled = false. |
+| <a name="output_abac_reconciler_role_arns"></a> [abac\_reconciler\_role\_arns](#output\_abac\_reconciler\_role\_arns) | Reconciler roles the deployment adds to Lake Formation read-only admins. Where another deployment owns the account settings, add these to its governance\_config.read\_only\_admin\_principal\_arns. |
+| <a name="output_abac_trust_statements"></a> [abac\_trust\_statements](#output\_abac\_trust\_statements) | Recommended trust-policy statements per eligible principal ARN (FR-013), keyed by tenant: a JSON array to append to the principal's trust policy. Empty when enabled = false. |
 | <a name="output_account_settings_owner"></a> [account\_settings\_owner](#output\_account\_settings\_owner) | Whether this deployment owns the account- and Region-wide Lake Formation and Glue Data Catalog settings. |
 | <a name="output_alarm_sns_topic_arn"></a> [alarm\_sns\_topic\_arn](#output\_alarm\_sns\_topic\_arn) | ARN of the SNS topic used for alarm notifications |
 | <a name="output_alarm_sns_topic_name"></a> [alarm\_sns\_topic\_name](#output\_alarm\_sns\_topic\_name) | Name of the SNS topic used for alarm notifications |
+| <a name="output_attribute_mappings"></a> [attribute\_mappings](#output\_attribute\_mappings) | Access review of each platform-applied tenant's attribute mappings (FR-016), keyed by tenant, then mapping. Empty when enabled = false. |
 | <a name="output_catalog_encryption_mode"></a> [catalog\_encryption\_mode](#output\_catalog\_encryption\_mode) | Glue Data Catalog encryption mode set by this deployment (SSE-KMS-WITH-SERVICE-ROLE or SSE-KMS). Empty when it does not own the account settings. |
 | <a name="output_catalog_encryption_role_arn"></a> [catalog\_encryption\_role\_arn](#output\_catalog\_encryption\_role\_arn) | ARN of the Glue catalog-encryption role. Empty when this deployment does not own the account settings or uses per\_caller mode. |
 | <a name="output_catalog_kms_key_arn"></a> [catalog\_kms\_key\_arn](#output\_catalog\_kms\_key\_arn) | ARN of the dedicated Glue Data Catalog metadata key, created by this deployment or supplied. Empty when this deployment does not own the account settings. |

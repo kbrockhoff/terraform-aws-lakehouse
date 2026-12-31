@@ -544,13 +544,151 @@ data "aws_iam_policy_document" "lakehouse" {
   }
 }
 
-# Both documents merged, for review and tests (not attached)
+# ----
+# Attribute-based access (spec 004): attribute roles and the per-tenant reconciler
+# ----
+
+# A third managed policy: the first two are near the size quota. Every pattern matches the names the
+# tenant module generates: attribute roles under path /lakehouse/abac/, and
+# <prefix>-<tenant>-abac-reconciler for the function, its role, log group, queue, and rules (the
+# reconciler module validates the suffix). Action list cross-checked with deppolicy (hashicorp/aws
+# 6.75.0); additions beyond the plan are the read and untag actions the provider calls.
+data "aws_iam_policy_document" "abac" {
+  count = var.enabled ? 1 : 0
+
+  statement {
+    sid    = "AbacRoles"
+    effect = "Allow"
+    actions = [
+      "iam:CreateRole",
+      "iam:DeleteRole",
+      "iam:GetRole",
+      "iam:UpdateRole",
+      "iam:UpdateAssumeRolePolicy",
+      "iam:TagRole",
+      "iam:UntagRole",
+      "iam:PutRolePolicy",
+      "iam:GetRolePolicy",
+      "iam:DeleteRolePolicy",
+      "iam:ListRolePolicies",
+      "iam:ListAttachedRolePolicies",
+      "iam:ListInstanceProfilesForRole",
+      "iam:PutRolePermissionsBoundary",
+      "iam:DeleteRolePermissionsBoundary",
+    ]
+    resources = [
+      "arn:${var.partition}:iam::${var.account_id}:role/lakehouse/abac/${var.name_prefix}-*",
+      "arn:${var.partition}:iam::${var.account_id}:role/${var.name_prefix}-*-abac-reconciler",
+    ]
+  }
+
+  statement {
+    sid       = "AbacPassReconcilerRole"
+    effect    = "Allow"
+    actions   = ["iam:PassRole"]
+    resources = ["arn:${var.partition}:iam::${var.account_id}:role/${var.name_prefix}-*-abac-reconciler"]
+    condition {
+      test     = "StringEquals"
+      variable = "iam:PassedToService"
+      values   = ["lambda.amazonaws.com"]
+    }
+  }
+
+  statement {
+    sid    = "AbacReconcilerLambda"
+    effect = "Allow"
+    actions = [
+      "lambda:CreateFunction",
+      "lambda:DeleteFunction",
+      "lambda:GetFunction",
+      "lambda:GetFunctionConfiguration",
+      "lambda:GetFunctionCodeSigningConfig",
+      "lambda:UpdateFunctionCode",
+      "lambda:UpdateFunctionConfiguration",
+      "lambda:ListVersionsByFunction",
+      "lambda:ListTags",
+      "lambda:TagResource",
+      "lambda:UntagResource",
+      "lambda:GetFunctionConcurrency",
+      "lambda:PutFunctionConcurrency",
+      "lambda:DeleteFunctionConcurrency",
+      "lambda:GetFunctionEventInvokeConfig",
+      "lambda:PutFunctionEventInvokeConfig",
+      "lambda:UpdateFunctionEventInvokeConfig",
+      "lambda:DeleteFunctionEventInvokeConfig",
+      "lambda:AddPermission",
+      "lambda:RemovePermission",
+      "lambda:GetPolicy",
+      "lambda:InvokeFunction",
+    ]
+    resources = ["arn:${var.partition}:lambda:${var.region}:${var.account_id}:function:${var.name_prefix}-*-abac-reconciler"]
+  }
+
+  statement {
+    sid    = "AbacEvents"
+    effect = "Allow"
+    actions = [
+      "events:PutRule",
+      "events:DeleteRule",
+      "events:DescribeRule",
+      "events:PutTargets",
+      "events:RemoveTargets",
+      "events:ListTargetsByRule",
+      "events:TagResource",
+      "events:UntagResource",
+      "events:ListTagsForResource",
+    ]
+    resources = ["arn:${var.partition}:events:${var.region}:${var.account_id}:rule/${var.name_prefix}-*-abac-*"]
+  }
+
+  statement {
+    sid    = "AbacQueue"
+    effect = "Allow"
+    actions = [
+      "sqs:CreateQueue",
+      "sqs:DeleteQueue",
+      "sqs:GetQueueAttributes",
+      "sqs:SetQueueAttributes",
+      "sqs:TagQueue",
+      "sqs:UntagQueue",
+      "sqs:ListQueueTags",
+    ]
+    resources = ["arn:${var.partition}:sqs:${var.region}:${var.account_id}:${var.name_prefix}-*-abac-*"]
+  }
+
+  statement {
+    sid    = "AbacLogs"
+    effect = "Allow"
+    actions = [
+      "logs:CreateLogGroup",
+      "logs:DeleteLogGroup",
+      "logs:PutRetentionPolicy",
+      "logs:DeleteRetentionPolicy",
+      "logs:AssociateKmsKey",
+      "logs:DisassociateKmsKey",
+      "logs:TagResource",
+      "logs:UntagResource",
+      "logs:ListTagsForResource",
+    ]
+    resources = ["arn:${var.partition}:logs:${var.region}:${var.account_id}:log-group:/aws/lambda/${var.name_prefix}-*-abac-*"]
+  }
+
+  statement {
+    sid       = "AbacDescribeLogGroups"
+    effect    = "Allow"
+    actions   = ["logs:DescribeLogGroups"]
+    resources = ["*"] # DescribeLogGroups has no resource-level permissions
+  }
+}
+
+# All documents merged, for review and tests (not attached)
 data "aws_iam_policy_document" "combined" {
   count = var.enabled ? 1 : 0
 
   source_policy_documents = [
     data.aws_iam_policy_document.basic[0].json,
     data.aws_iam_policy_document.lakehouse[0].json,
+    data.aws_iam_policy_document.abac[0].json,
   ]
 }
 # IAM Policy (standalone)
@@ -576,6 +714,17 @@ resource "aws_iam_policy" "lakehouse" {
   })
 }
 
+resource "aws_iam_policy" "abac" {
+  count       = var.enabled ? 1 : 0
+  name        = "${var.name_prefix}-${var.scope}-deployer-abac"
+  description = "Least-privilege attribute-role and ABAC reconciler permissions to deploy the lakehouse ${var.scope} with Terraform"
+  policy      = data.aws_iam_policy_document.abac[0].json
+
+  tags = merge(var.tags, {
+    Name = "${var.name_prefix}-${var.scope}-deployer-abac"
+  })
+}
+
 # IAM Policy Attachments
 resource "aws_iam_role_policy_attachment" "basic" {
   count      = var.enabled ? 1 : 0
@@ -587,4 +736,10 @@ resource "aws_iam_role_policy_attachment" "lakehouse" {
   count      = var.enabled ? 1 : 0
   role       = split("/", var.iam_role_arn)[1]
   policy_arn = aws_iam_policy.lakehouse[0].arn
+}
+
+resource "aws_iam_role_policy_attachment" "abac" {
+  count      = var.enabled ? 1 : 0
+  role       = split("/", var.iam_role_arn)[1]
+  policy_arn = aws_iam_policy.abac[0].arn
 }

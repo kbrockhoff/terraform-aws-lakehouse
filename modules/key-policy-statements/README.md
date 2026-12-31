@@ -51,6 +51,7 @@ No modules.
 | <a name="input_account_id"></a> [account\_id](#input\_account\_id) | Account that owns the key. Administrators and the read-only root statement are limited to it. | `string` | n/a | yes |
 | <a name="input_partition"></a> [partition](#input\_partition) | AWS partition. | `string` | n/a | yes |
 | <a name="input_region"></a> [region](#input\_region) | Region of the key, for the kms:ViaService conditions. | `string` | n/a | yes |
+| <a name="input_abac_reconciler_name_prefix"></a> [abac\_reconciler\_name\_prefix](#input\_abac\_reconciler\_name\_prefix) | Name prefix of the ABAC reconcilers (<prefix>-<tenant>-abac-reconciler, spec 004) that may use the key for their log group and dead-letter queue. Empty adds no statement. | `string` | `""` | no |
 | <a name="input_direct_access_exempt_principal_arns"></a> [direct\_access\_exempt\_principal\_arns](#input\_direct\_access\_exempt\_principal\_arns) | Same-account principals exempt from the table-bucket direct-access deny, granted key use through S3 Tables and S3 on table\_storage\_arn\_patterns only. Empty adds no statement. | `list(string)` | `[]` | no |
 | <a name="input_key_administrator_arns"></a> [key\_administrator\_arns](#input\_key\_administrator\_arns) | Named key administrators: key management without key use. administration\_json is only valid with at least one; callers check that, and that the deploying role is listed, before creating a key. | `list(string)` | `[]` | no |
 | <a name="input_key_deletion_principal_arns"></a> [key\_deletion\_principal\_arns](#input\_key\_deletion\_principal\_arns) | Break-glass principals that may schedule deletion of, or disable, a protected key. Empty adds no statement. | `list(string)` | `[]` | no |
@@ -60,6 +61,7 @@ No modules.
 
 | Name | Description |
 | ---- | ----------- |
+| <a name="output_abac_reconciler_json"></a> [abac\_reconciler\_json](#output\_abac\_reconciler\_json) | AbacReconcilerLogs and AbacReconcilerDlq, or empty without abac\_reconciler\_name\_prefix. Pass through compact() into source\_policy\_documents. |
 | <a name="output_administration_json"></a> [administration\_json](#output\_administration\_json) | KeyAdministrators, AccountReadOnly, and, with break-glass principals, KeyDeletionBreakGlass. |
 | <a name="output_direct_access_json"></a> [direct\_access\_json](#output\_direct\_access\_json) | AllowDirectAccessExemptions, or empty when no principal is exempt. Pass through compact() into source\_policy\_documents. |
 <!-- END_TF_DOCS -->

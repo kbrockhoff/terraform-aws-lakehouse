@@ -41,3 +41,9 @@ variable "direct_access_exempt_principal_arns" {
   type        = list(string)
   default     = []
 }
+
+variable "abac_reconciler_name_prefix" {
+  description = "Name prefix of the ABAC reconcilers (<prefix>-<tenant>-abac-reconciler, spec 004) that may use the key for their log group and dead-letter queue. Empty adds no statement."
+  type        = string
+  default     = ""
+}

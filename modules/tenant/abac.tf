@@ -191,3 +191,151 @@ resource "aws_lakeformation_permissions" "abac_reconciler_tag" {
 
   depends_on = [aws_lakeformation_lf_tag.tenant, terraform_data.admin_guard]
 }
+
+# ----
+# Trust guidance for operator-owned eligible principals (FR-013; T034, T070, T078)
+# ----
+
+locals {
+  # Per distinct eligible principal: the mapped, required, and row-filter keys of the mappings it is
+  # eligible for, and the union of those mappings' trusted tag sources
+  abac_eligible_guidance = {
+    for p in distinct(flatten([for m in values(local.abac_mappings) : m.eligible_principals])) : p => {
+      mappings = sort([for k, m in local.abac_mappings : k if contains(m.eligible_principals, p)])
+      tag_keys = sort(distinct(flatten([
+        for m in values(local.abac_mappings) : concat([m.session_tag_key], keys(m.require_session_tags), m.row_filter_keys)
+        if contains(m.eligible_principals, p)
+      ])))
+      sources = sort(distinct(flatten([for m in values(local.abac_mappings) : m.trusted_tag_sources if contains(m.eligible_principals, p)])))
+    }
+  }
+  abac_eligibility_tag = { key = "lakehouse:abac-eligible:${var.name}", value = "true" }
+}
+
+# Statements for the trust policy of each eligible principal. The module never writes an operator's
+# trust policy; it publishes these fragments and warns (abac-eligible-check) when a role drifts.
+data "aws_iam_policy_document" "eligible_trust_guidance" {
+  for_each = local.abac_eligible_guidance
+
+  # Only declared sources may tag sessions with the tenant's mapped keys
+  dynamic "statement" {
+    for_each = length(each.value.sources) > 0 ? [1] : []
+
+    content {
+      sid     = "AllowTagSessionFromTrustedSources"
+      effect  = "Allow"
+      actions = ["sts:TagSession"]
+
+      dynamic "principals" {
+        for_each = { for kind, arns in {
+          Federated = [for s in each.value.sources : s if can(regex(":(saml|oidc)-provider/", s))]
+          AWS       = [for s in each.value.sources : s if can(regex(":role/", s))]
+        } : kind => arns if length(arns) > 0 }
+
+        content {
+          type        = principals.key
+          identifiers = principals.value
+        }
+      }
+
+      condition {
+        test     = "ForAnyValue:StringEquals"
+        variable = "aws:TagKeys"
+        values   = each.value.tag_keys
+      }
+    }
+  }
+
+  # IfExists: a federated call has no aws:PrincipalArn and a role call no aws:FederatedProvider,
+  # so each condition only tests the kind of caller it names
+  statement {
+    sid     = "DenyMappedTagsFromOthers"
+    effect  = "Deny"
+    actions = ["sts:TagSession"]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ForAnyValue:StringEquals"
+      variable = "aws:TagKeys"
+      values   = each.value.tag_keys
+    }
+
+    dynamic "condition" {
+      for_each = length([for s in each.value.sources : s if can(regex(":role/", s))]) > 0 ? [1] : []
+
+      content {
+        test     = "ArnNotEqualsIfExists"
+        variable = "aws:PrincipalArn"
+        values   = [for s in each.value.sources : s if can(regex(":role/", s))]
+      }
+    }
+
+    dynamic "condition" {
+      for_each = length([for s in each.value.sources : s if can(regex(":(saml|oidc)-provider/", s))]) > 0 ? [1] : []
+
+      content {
+        test     = "StringNotEqualsIfExists"
+        variable = "aws:FederatedProvider"
+        values   = [for s in each.value.sources : s if can(regex(":(saml|oidc)-provider/", s))]
+      }
+    }
+  }
+
+  # A mapped tag must not follow the session into roles it assumes next
+  statement {
+    sid     = "NonTransitiveMappedTags"
+    effect  = "Deny"
+    actions = ["sts:TagSession"]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ForAnyValue:StringEquals"
+      variable = "sts:TransitiveTagKeys"
+      values   = each.value.tag_keys
+    }
+  }
+
+  # Eligibility is an IAM tag on the principal set by its owner, never a session tag (FR-007, T078)
+  statement {
+    sid     = "DenyEligibilitySessionTag"
+    effect  = "Deny"
+    actions = ["sts:TagSession"]
+
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+
+    condition {
+      test     = "ForAnyValue:StringLike"
+      variable = "aws:TagKeys"
+      values   = ["lakehouse:abac-eligible:*"]
+    }
+  }
+}
+
+# One check per eligible role (users are skipped): the role name is the last path segment of the
+# ARN. This is the module's one parse of an input ARN; it is needed because aws_iam_role reads by
+# name (dependencies.tf records the scoped lookup as the exception to centralized lookups).
+module "abac_eligible_check" {
+  source = "../abac-eligible-check"
+  for_each = {
+    for p, g in local.abac_eligible_guidance : element(split("/", p), length(split("/", p)) - 1) => merge(g, { arn = p })
+    if can(regex("^arn:[^:]+:iam::[0-9]{12}:role/", p))
+  }
+
+  tenant              = var.name
+  role_name           = each.key
+  role_arn            = each.value.arn
+  mappings            = each.value.mappings
+  trusted_tag_sources = each.value.sources
+  eligibility_tag     = anytrue([for k in each.value.mappings : local.abac_mappings[k].method == "native_grant"]) ? local.abac_eligibility_tag : null
+}

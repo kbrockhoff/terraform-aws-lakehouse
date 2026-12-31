@@ -635,13 +635,13 @@ reconciler resource exists.
 **Purpose**: The access-review output, guidance for operator-owned principals, cost lines, and the
 deployer permissions.
 
-- [ ] T033 [P] Edit `modules/tenant/outputs.tf` to add `output "attribute_mappings"` (FR-016). It is
+- [x] T033 [P] Edit `modules/tenant/outputs.tf` to add `output "attribute_mappings"` (FR-016). It is
   keyed by mapping and contains:
   - `session_tag_key`, `label`, `values`, `zones`, `eligible_principals`, `method`;
   - `static = { sensitivity_values, regulations, domains }`;
   - `access_roles`: a map of label value to role ARN, for `attribute_role`, or `{}`;
   - `reconciler_function_arn`: for `native_grant`, or null.
-- [ ] T034 [P] Edit `modules/tenant/outputs.tf` to add `output "abac_trust_statements"` (FR-013).
+- [x] T034 [P] Edit `modules/tenant/outputs.tf` to add `output "abac_trust_statements"` (FR-013).
   It gives, per distinct eligible principal, the recommended trust-policy JSON fragment from a new
   `data.aws_iam_policy_document.eligible_trust_guidance` in `modules/tenant/abac.tf`:
   - **AllowTagSessionFromTrustedSources**: `sts:TagSession` for the union of that principal's
@@ -653,15 +653,15 @@ deployer permissions.
     mapped key.
 
   Copy the format of `verify/docs/persona-trust-statement.json` in the output description.
-- [ ] T070 Edit `output "attribute_mappings"` from T033 to add `require_session_tags` and `source`
+- [x] T070 Edit `output "attribute_mappings"` from T033 to add `require_session_tags` and `source`
   (`configured` or `generated`) per mapping (FR-016), and the T034 `abac_trust_statements` to cover
   the required keys.
-- [ ] T078 Edit the T034 `abac_trust_statements` to deny `sts:TagSession` with
+- [x] T078 Edit the T034 `abac_trust_statements` to deny `sts:TagSession` with
   `lakehouse:abac-eligible:*` from every principal, and the T035 check to warn when a `native_grant`
   eligible principal lacks the IAM tag `lakehouse:abac-eligible:<tenant> = true` (read from the
   scoped `data.aws_iam_role` tags). Add `output "abac_eligibility_tag"` (`{ key, value }`) to
   `modules/tenant/outputs.tf` and aggregate it at the root in T036.
-- [ ] T035 Add a `check "abac_eligible_trust"` block in `modules/tenant/abac.tf`, with a
+- [x] T035 Add a `check "abac_eligible_trust"` block in `modules/tenant/abac.tf`, with a
   **scoped** data source inside it: `data "aws_iam_role" "eligible"`. A `check` block allows only
   one scoped data source, so iterating over roles needs one `check` per role. Generate them with a
   small internal submodule `modules/abac-eligible-check/` (one `check` with its scoped data
@@ -675,12 +675,12 @@ deployer permissions.
   a role's `assume_role_policy` allows `sts:TagSession` to a principal outside the declared
   `trusted_tag_sources`, or when `trusted_tag_sources` is empty. The message names the tenant,
   mapping, and role, and points to `abac_trust_statements`.
-- [ ] T036 Edit `outputs.tf` (root) to add:
+- [x] T036 Edit `outputs.tf` (root) to add:
   - `attribute_mappings = { for t, m in module.tenant : t => m.attribute_mappings }`;
   - `abac_trust_statements` aggregated the same way.
 
   Both are empty maps when `enabled = false` (FR-019).
-- [ ] T037 [P] Edit `modules/cost-estimation/variables.tf`, `locals.tf`, and `main.tf` to add
+- [x] T037 [P] Edit `modules/cost-estimation/variables.tf`, `locals.tf`, and `main.tf` to add
   `abac_reconciler_count` (number, default 0, validation ≥ 0). It produces:
   - a usage-based line `abac_reconciler`: Lambda requests and GB-seconds for about 3,000 scheduled
     runs plus 1,000 event runs a month at 2 s and 256 MB, priced from the Pricing API with the same
@@ -689,8 +689,9 @@ deployer permissions.
   - an SQS line at about USD 0.
 
   Pass `abac_reconciler_count = local.abac_native_enabled ? 1 : 0` from `modules/tenant/main.tf`.
-  Make the alarm count include the reconciler's two alarms when alarms are enabled.
-- [ ] T038 [P] Edit `modules/deployer/main.tf` (and `modules/deployer/variables.tf` only if a new
+  Make the alarm count include the reconciler's alarms when alarms are enabled (three: errors,
+  dead-letter queue, and staleness from T027).
+- [x] T038 [P] Edit `modules/deployer/main.tf` (and `modules/deployer/variables.tf` only if a new
   scope flag is needed) to add these statements:
   - **AbacRoles**: `iam:CreateRole`, `DeleteRole`, `GetRole`, `UpdateRole`,
     `UpdateAssumeRolePolicy`, `TagRole`, `UntagRole`, `PutRolePolicy`, `GetRolePolicy`,
@@ -712,10 +713,11 @@ deployer permissions.
     `AssociateKmsKey`, `TagResource`, and `ListTagsForResource`, on `/aws/lambda/<prefix>-*-abac-*`;
     plus `DescribeLogGroups` on `*`.
 
-  Name every new resource in T027 and T028 so it matches these patterns. Use the
+  The statements go in a third managed policy, `<prefix>-<scope>-deployer-abac`, because the first two
+  are near the 6,144-character quota. Name every new resource in T027 and T028 so it matches these patterns. Use the
   `deppolicy:generate-deployer-policy` skill to cross-check the action list for the new resource
   types and record any additions.
-- [ ] T039 Edit `modules/key-policy-statements/` and the platform key policy call in `kms.tf` to
+- [x] T039 Edit `modules/key-policy-statements/` and the platform key policy call in `kms.tf` to
   allow:
   - `logs.<region>.amazonaws.com` to use the platform key, with
     `kms:EncryptionContext:aws:logs:arn` `ArnLike arn:<p>:logs:<region>:<acct>:log-group:/aws/lambda/<prefix>-*-abac-reconciler`;
@@ -733,7 +735,7 @@ deployer permissions.
   (plan Complexity Tracking; the pattern is enforced by the T027 name validation). Add a
   `test/complete_test.go` assertion that the rendered key policy has no SQS statement without the
   `aws:PrincipalArn` condition.
-- [ ] T040 Run `make check` and `make lint`. This is the operations checkpoint.
+- [x] T040 Run `make check` and `make lint`. This is the operations checkpoint.
 
 **Checkpoint**: Outputs, guidance, cost, deployer, and key policy cover every new resource.
 

@@ -124,3 +124,40 @@ data "aws_pricing_product" "athena_scanned" {
     value = "${local.usagetype_region}-DataScannedInTB"
   }
 }
+
+# ----
+# ABAC reconciler (spec 004): Lambda on Arm and CloudWatch Logs ingestion
+# ----
+
+# Lambda usage types, like S3's, carry no region prefix in us-east-1
+data "aws_pricing_product" "lambda" {
+  for_each = local.pricing_enabled && var.abac_reconciler_count > 0 ? local.lambda_usage_types : {}
+
+  service_code = "AWSLambda"
+
+  filters {
+    field = "regionCode"
+    value = var.region
+  }
+
+  filters {
+    field = "usagetype"
+    value = "${local.s3_usagetype_prefix}${each.value}"
+  }
+}
+
+data "aws_pricing_product" "logs_ingestion" {
+  count = local.pricing_enabled && var.abac_reconciler_count > 0 ? 1 : 0
+
+  service_code = "AmazonCloudWatch"
+
+  filters {
+    field = "regionCode"
+    value = var.region
+  }
+
+  filters {
+    field = "usagetype"
+    value = "${local.usagetype_region}-DataProcessing-Bytes"
+  }
+}

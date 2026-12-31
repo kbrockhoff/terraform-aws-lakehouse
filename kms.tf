@@ -42,6 +42,8 @@ module "key_policy_statements" {
   direct_access_exempt_principal_arns = var.governance_config.direct_access_exempt_principal_arns
   # The platform's table buckets, the encryption context the maintenance statement also uses
   table_storage_arn_patterns = ["arn:${local.partition}:s3tables:${local.region}:${local.account_id}:bucket/${local.name_prefix}-*/*"]
+  # ABAC reconciler log groups and dead-letter queues, platform-applied or standalone (spec 004)
+  abac_reconciler_name_prefix = local.name_prefix
 }
 
 # KMS Key Policy - named administrators, a read-only account root, and SNS service access, plus
@@ -83,7 +85,10 @@ data "aws_iam_policy_document" "kms_key_policy" {
 data "aws_iam_policy_document" "required_kms_statements" {
   count = var.enabled ? 1 : 0
 
-  source_policy_documents = compact([module.key_policy_statements[0].direct_access_json])
+  source_policy_documents = compact([
+    module.key_policy_statements[0].direct_access_json,
+    module.key_policy_statements[0].abac_reconciler_json,
+  ])
 
   # S3 Tables maintenance (compaction, snapshot and unreferenced-file cleanup) on platform buckets
   statement {

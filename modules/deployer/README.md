@@ -43,8 +43,10 @@ No modules.
 
 | Name | Type |
 | ---- | ---- |
+| [aws_iam_policy.abac](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_policy) | resource |
 | [aws_iam_policy.basic](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_policy) | resource |
 | [aws_iam_policy.lakehouse](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_policy) | resource |
+| [aws_iam_role_policy_attachment.abac](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_role_policy_attachment.basic](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_role_policy_attachment.lakehouse](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 
@@ -70,7 +72,7 @@ No modules.
 | Name | Description |
 | ---- | ----------- |
 | <a name="output_policy_arn"></a> [policy\_arn](#output\_policy\_arn) | ARN of the IAM policy created for deployment operations |
-| <a name="output_policy_arns"></a> [policy\_arns](#output\_policy\_arns) | ARNs of both managed policies attached to the role |
-| <a name="output_policy_json"></a> [policy\_json](#output\_policy\_json) | Both rendered policy documents merged, for review (the role gets them as two managed policies) |
+| <a name="output_policy_arns"></a> [policy\_arns](#output\_policy\_arns) | ARNs of the three managed policies attached to the role |
+| <a name="output_policy_json"></a> [policy\_json](#output\_policy\_json) | All rendered policy documents merged, for review (the role gets them as three managed policies) |
 | <a name="output_policy_name"></a> [policy\_name](#output\_policy\_name) | Name of the IAM policy created for deployment operations |
 <!-- END_TF_DOCS -->    

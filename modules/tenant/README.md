@@ -126,6 +126,7 @@ Lake Formation does not enforce the roll-up, and the module does not detect drif
 
 | Name | Source | Version |
 | ---- | ------ | ------- |
+| <a name="module_abac_eligible_check"></a> [abac\_eligible\_check](#module\_abac\_eligible\_check) | ../abac-eligible-check | n/a |
 | <a name="module_abac_reconciler"></a> [abac\_reconciler](#module\_abac\_reconciler) | ../abac-reconciler | n/a |
 | <a name="module_abac_trust"></a> [abac\_trust](#module\_abac\_trust) | ../abac-trust-policy | n/a |
 | <a name="module_cost_estimation"></a> [cost\_estimation](#module\_cost\_estimation) | ../cost-estimation | n/a |
@@ -200,6 +201,9 @@ Lake Formation does not enforce the roll-up, and the module does not detect drif
 
 | Name | Description |
 | ---- | ----------- |
+| <a name="output_abac_eligibility_tag"></a> [abac\_eligibility\_tag](#output\_abac\_eligibility\_tag) | IAM tag every native\_grant eligible principal must carry (FR-007): its owner sets it on the role or user, never as a session tag. |
+| <a name="output_abac_trust_statements"></a> [abac\_trust\_statements](#output\_abac\_trust\_statements) | Recommended trust-policy statements per eligible principal ARN (FR-013), as a JSON array to append<br/>to the principal's trust policy Statement list. Each element has the shape of<br/>verify/docs/persona-trust-statement.json ({"Sid", "Effect", "Principal", "Action", "Condition"}):<br/>AllowTagSessionFromTrustedSources (only when trusted\_tag\_sources is set), DenyMappedTagsFromOthers,<br/>NonTransitiveMappedTags, and DenyEligibilitySessionTag. The module never changes these principals. |
+| <a name="output_attribute_mappings"></a> [attribute\_mappings](#output\_attribute\_mappings) | Access review of the tenant's attribute mappings (spec 004 FR-016), keyed by mapping: source (configured or generated), session tag key, label, tag value translation, zones, eligible principals, method, required session tags, the static dimensions, the attribute role ARN per label value (attribute\_role), and the reconciler function ARN (native\_grant). |
 | <a name="output_catalog_ids"></a> [catalog\_ids](#output\_catalog\_ids) | Lake Formation catalog ID (<account>:s3tablescatalog/<bucket>) holding the tenant database, per zone. |
 | <a name="output_compliance_monthly_cost"></a> [compliance\_monthly\_cost](#output\_compliance\_monthly\_cost) | Portion of the monthly estimate caused by the compliance designation (the tenant key). |
 | <a name="output_dml_workgroup_name"></a> [dml\_workgroup\_name](#output\_dml\_workgroup\_name) | Name of the tenant DML workgroup for INSERT, UPDATE, DELETE, and MERGE, or null when dml\_workgroup\_enabled is off. |

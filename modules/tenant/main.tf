@@ -71,6 +71,10 @@ module "cost_estimation" {
   s3_bucket_count          = local.designated ? 1 : 0
   athena_workgroup_count   = local.workgroup_count
   cloudwatch_metric_count  = local.effective.monitoring_enabled ? 2 * local.workgroup_count : 0
-  # Alarms are billed per metric: the failure alarm has one per query type, scanned bytes one
-  alarm_count = local.effective.alarms_enabled ? (length(local.alarmed_query_types) + 1) * local.workgroup_count : 0
+  # Alarms are billed per metric: the failure alarm has one per query type, scanned bytes one. The
+  # reconciler adds its error, dead-letter, and staleness alarms.
+  alarm_count = local.effective.alarms_enabled ? (
+    (length(local.alarmed_query_types) + 1) * local.workgroup_count + (local.abac_native_enabled ? 3 : 0)
+  ) : 0
+  abac_reconciler_count = local.abac_native_enabled ? 1 : 0
 }

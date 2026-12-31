@@ -145,3 +145,64 @@ data "aws_iam_policy_document" "direct_access" {
     }
   }
 }
+
+# ABAC reconcilers (spec 004): their log groups and dead-letter queues use the platform key. Not
+# conditional on tenant config, because the root cannot see standalone tenants: both statements
+# grant only through the service and the reconciler naming pattern, which the reconciler module
+# enforces (name must end in -abac-reconciler).
+data "aws_iam_policy_document" "abac_reconciler" {
+  count = var.abac_reconciler_name_prefix != "" ? 1 : 0
+
+  statement {
+    sid    = "AbacReconcilerLogs"
+    effect = "Allow"
+    principals {
+      type        = "Service"
+      identifiers = ["logs.${var.region}.amazonaws.com"]
+    }
+    actions = [
+      "kms:Encrypt*",
+      "kms:Decrypt*",
+      "kms:ReEncrypt*",
+      "kms:GenerateDataKey*",
+      "kms:Describe*",
+    ]
+    resources = ["*"]
+    condition {
+      test     = "ArnLike"
+      variable = "kms:EncryptionContext:aws:logs:arn"
+      values   = ["arn:${var.partition}:logs:${var.region}:${var.account_id}:log-group:/aws/lambda/${var.abac_reconciler_name_prefix}-*-abac-reconciler"]
+    }
+  }
+
+  # Delegated to the account, but only for the reconciler roles and only through SQS (analysis S1):
+  # no other principal in the account gains use of the key this way
+  statement {
+    sid    = "AbacReconcilerDlq"
+    effect = "Allow"
+    principals {
+      type        = "AWS"
+      identifiers = ["arn:${var.partition}:iam::${var.account_id}:root"]
+    }
+    actions = [
+      "kms:GenerateDataKey",
+      "kms:Decrypt",
+    ]
+    resources = ["*"]
+    condition {
+      test     = "StringEquals"
+      variable = "kms:ViaService"
+      values   = ["sqs.${var.region}.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
+      variable = "kms:CallerAccount"
+      values   = [var.account_id]
+    }
+    condition {
+      test     = "ArnLike"
+      variable = "aws:PrincipalArn"
+      values   = ["arn:${var.partition}:iam::${var.account_id}:role/${var.abac_reconciler_name_prefix}-*-abac-reconciler"]
+    }
+  }
+}
