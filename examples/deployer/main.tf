@@ -13,6 +13,7 @@ module "platform" {
   iam_role_arn                 = var.iam_role_arn
   cost_estimation_enabled      = var.cost_estimation_enabled
   identity_center_instance_arn = var.identity_center_instance_arn
+  abac_enabled                 = var.abac_enabled
   partition                    = data.aws_partition.current.partition
   region                       = data.aws_region.current.region
   account_id                   = data.aws_caller_identity.current.account_id
@@ -26,6 +27,7 @@ module "tenant" {
   scope                   = "tenant"
   iam_role_arn            = var.iam_role_arn
   cost_estimation_enabled = var.cost_estimation_enabled
+  abac_enabled            = var.abac_enabled
   partition               = data.aws_partition.current.partition
   region                  = data.aws_region.current.region
   account_id              = data.aws_caller_identity.current.account_id

@@ -52,5 +52,29 @@ tenants = {
         sensitivity_values = ["public", "internal"]
       }
     }
+    # Attribute-based access from identity session tags (spec 004). department_domain chains into
+    # one attribute role per domain; clearance_sensitivity uses conditioned native grants, managed
+    # by the tenant's reconciler. Eligible roles must carry the IAM tag
+    # lakehouse:abac-eligible:sales = true for native grants (abac_eligibility_tag output). Eligible
+    # principals must be in the deployment account: main.tf replaces ACCOUNT_ID.
+    attribute_mappings = {
+      department_domain = {
+        session_tag_key     = "Department"
+        label               = "domain"
+        values              = { Finance = ["finance"], FinOps = ["finance", "operations"] }
+        zones               = ["consumption"]
+        method              = "attribute_role"
+        eligible_principals = ["arn:aws:iam::ACCOUNT_ID:role/sales-analyst"]
+        sensitivity_values  = ["public", "internal"]
+        trusted_tag_sources = ["arn:aws:iam::ACCOUNT_ID:saml-provider/corporate-idp"]
+      }
+      clearance_sensitivity = {
+        session_tag_key     = "Clearance"
+        label               = "sensitivity"
+        values              = { L1 = ["public"], L2 = ["public", "internal"], L3 = ["public", "internal", "confidential"] }
+        eligible_principals = ["arn:aws:iam::ACCOUNT_ID:role/sales-bi"]
+        trusted_tag_sources = ["arn:aws:iam::ACCOUNT_ID:saml-provider/corporate-idp"]
+      }
+    }
   }
 }

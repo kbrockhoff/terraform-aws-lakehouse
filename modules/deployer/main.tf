@@ -548,13 +548,14 @@ data "aws_iam_policy_document" "lakehouse" {
 # Attribute-based access (spec 004): attribute roles and the per-tenant reconciler
 # ----
 
-# A third managed policy: the first two are near the size quota. Every pattern matches the names the
+# A third managed policy, only with abac_enabled: the first two are near the size quota, and a
+# tenant pipeline without attribute mappings never manages IAM. Every pattern matches the names the
 # tenant module generates: attribute roles under path /lakehouse/abac/, and
 # <prefix>-<tenant>-abac-reconciler for the function, its role, log group, queue, and rules (the
 # reconciler module validates the suffix). Action list cross-checked with deppolicy (hashicorp/aws
 # 6.75.0); additions beyond the plan are the read and untag actions the provider calls.
 data "aws_iam_policy_document" "abac" {
-  count = var.enabled ? 1 : 0
+  count = var.enabled && var.abac_enabled ? 1 : 0
 
   statement {
     sid    = "AbacRoles"
@@ -685,11 +686,11 @@ data "aws_iam_policy_document" "abac" {
 data "aws_iam_policy_document" "combined" {
   count = var.enabled ? 1 : 0
 
-  source_policy_documents = [
+  source_policy_documents = compact([
     data.aws_iam_policy_document.basic[0].json,
     data.aws_iam_policy_document.lakehouse[0].json,
-    data.aws_iam_policy_document.abac[0].json,
-  ]
+    var.abac_enabled ? data.aws_iam_policy_document.abac[0].json : "",
+  ])
 }
 # IAM Policy (standalone)
 resource "aws_iam_policy" "basic" {
@@ -715,7 +716,7 @@ resource "aws_iam_policy" "lakehouse" {
 }
 
 resource "aws_iam_policy" "abac" {
-  count       = var.enabled ? 1 : 0
+  count       = var.enabled && var.abac_enabled ? 1 : 0
   name        = "${var.name_prefix}-${var.scope}-deployer-abac"
   description = "Least-privilege attribute-role and ABAC reconciler permissions to deploy the lakehouse ${var.scope} with Terraform"
   policy      = data.aws_iam_policy_document.abac[0].json
@@ -739,7 +740,7 @@ resource "aws_iam_role_policy_attachment" "lakehouse" {
 }
 
 resource "aws_iam_role_policy_attachment" "abac" {
-  count      = var.enabled ? 1 : 0
+  count      = var.enabled && var.abac_enabled ? 1 : 0
   role       = split("/", var.iam_role_arn)[1]
   policy_arn = aws_iam_policy.abac[0].arn
 }

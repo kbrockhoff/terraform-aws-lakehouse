@@ -85,3 +85,9 @@ variable "platform_contract_parameter_arn" {
     error_message = "platform_contract_parameter_arn must be empty or an SSM parameter ARN."
   }
 }
+
+variable "abac_enabled" {
+  description = "Add the attribute-based access permissions (spec 004): attribute roles under /lakehouse/abac/ and each tenant's ABAC reconciler (function, role, rules, queue, log group), as a third managed policy. Enable it when any tenant the role deploys has attribute_mappings."
+  type        = bool
+  default     = false
+}

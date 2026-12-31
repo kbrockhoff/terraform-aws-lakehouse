@@ -494,7 +494,7 @@ func TestKeyDelegatedStatements(t *testing.T) {
 	name := generateTestNamePrefix("kd")
 	vars := completeVars(name)
 	vars["governance_config"] = map[string]interface{}{
-		"domain_values":                       []string{"general", "sales", "finance", "health"},
+		"domain_values":                       []string{"general", "sales", "finance", "health", "operations"},
 		"direct_access_exempt_principal_arns": []string{exempt},
 	}
 	vars["account_settings_config"] = map[string]interface{}{

@@ -82,6 +82,12 @@ func TestTenantTypeInSync(t *testing.T) {
 	tenant := typeExpr(t, "../modules/tenant/variables.tf", "tenant")
 	require.True(t, strings.HasPrefix(root, "map(") && strings.HasSuffix(root, ")"), root)
 	assert.Equal(t, tenant, strings.TrimSuffix(strings.TrimPrefix(root, "map("), ")"))
+	// Spec 004 FR-001: attribute mappings, including the newest fields, are part of the shared type
+	for _, field := range []string{"attribute_mappings = optional(map(object({", "require_session_tags", "row_filter", "access", "trusted_tag_sources"} {
+		assert.Contains(t, tenant, field)
+	}
+	// The generated input has the same element type in both entry points
+	assert.Equal(t, typeExpr(t, "../modules/tenant/variables.tf", "abac_attribute_mappings"), typeExpr(t, "../variables.tf", "abac_attribute_mappings"))
 }
 
 func TestZoneOverrideWithoutConsumption(t *testing.T) {

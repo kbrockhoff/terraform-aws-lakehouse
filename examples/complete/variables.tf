@@ -179,3 +179,21 @@ variable "extra_tenants" {
   type        = any
   default     = {}
 }
+
+variable "abac_generated_enabled" {
+  description = "Load generated attribute mappings from tenants/*.abac.auto.tfvars.json (authztools output; used by tests to compare with hand-written mappings)"
+  type        = bool
+  default     = true
+}
+
+variable "abac_config" {
+  description = "Attribute-based access settings; the module's abac_config variable enforces the type (used by tests)"
+  type        = any
+  default     = {}
+}
+
+variable "extra_abac_attribute_mappings" {
+  description = "Generated attribute mappings merged after the tenants/ files (used by tests)"
+  type        = any
+  default     = {}
+}

@@ -1,7 +1,7 @@
 # Terraform Brockhoff Module Makefile
 # Optimized for AI agents to reduce LLM calls and token usage
 
-.PHONY: help validate test clean format docs all status pre-commit lint check security-scan plan-examples destroy-examples test-providers test-defaults test-complete test-enabled-false test-tenancy test-account-settings test-standalone test-deployer test-secondary test-validation test-verify test-verify-fixture lint-verify lint-reconciler test-abac-reconciler verify-dist verify-build verify-new-run verify-consumer-admin verify-upgrade verify-upgrade-check verify-init verify-up verify-seed verify-run verify-apply verify-down verify-full verify-detect verify-cleanup verify-probe verify-probe-audit
+.PHONY: help validate test clean format docs all status pre-commit lint check security-scan plan-examples destroy-examples test-providers test-defaults test-complete test-enabled-false test-tenancy test-account-settings test-abac test-standalone test-deployer test-secondary test-validation test-verify test-verify-fixture lint-verify lint-reconciler test-abac-reconciler verify-dist verify-build verify-new-run verify-consumer-admin verify-upgrade verify-upgrade-check verify-init verify-up verify-seed verify-run verify-apply verify-down verify-full verify-detect verify-cleanup verify-probe verify-probe-audit
 
 # Default target
 .DEFAULT_GOAL := help
@@ -169,6 +169,11 @@ test-account-settings: check-aws test-providers ## Run only account settings and
 	@echo "$(CYAN)Running account settings and sharing tests...$(RESET)"
 	@cd test && $(TF_TEST_ENV) go test -v -timeout 45m -run 'TestOwner|TestDataLake|TestCatalog|TestKey|TestIdentityCenter|TestEphemeral|TestNoCatalog|TestShare|TestNoConsumer|TestRemoving|TestDesignatedTenantShare|TestStandaloneTenantRejectsUnapprovedShare'
 	@echo "$(GREEN)✓ test-account-settings passed$(RESET)"
+
+test-abac: check-aws test-providers ## Run only attribute-based access contract tests (spec 004, plan only)
+	@echo "$(CYAN)Running ABAC contract tests...$(RESET)"
+	@cd test && $(TF_TEST_ENV) go test -v -timeout 45m -parallel 4 -run 'TestAbac'
+	@echo "$(GREEN)✓ ABAC tests passed$(RESET)"
 
 test-standalone: check-aws test-providers ## Run only standalone tenant tests
 	@echo "$(CYAN)Running standalone tenant tests...$(RESET)"

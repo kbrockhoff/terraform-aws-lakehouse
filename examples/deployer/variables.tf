@@ -19,3 +19,9 @@ variable "identity_center_instance_arn" {
   type        = string
   default     = ""
 }
+
+variable "abac_enabled" {
+  description = "Add the attribute-based access deployer permissions (spec 004)"
+  type        = bool
+  default     = true
+}

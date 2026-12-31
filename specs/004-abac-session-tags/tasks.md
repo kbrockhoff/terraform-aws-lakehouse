@@ -714,7 +714,8 @@ deployer permissions.
     plus `DescribeLogGroups` on `*`.
 
   The statements go in a third managed policy, `<prefix>-<scope>-deployer-abac`, because the first two
-  are near the 6,144-character quota. Name every new resource in T027 and T028 so it matches these patterns. Use the
+  are near the 6,144-character quota. It is created only with the new `abac_enabled` flag (default
+  false; T045), so a tenant pipeline without mappings still manages no IAM. Name every new resource in T027 and T028 so it matches these patterns. Use the
   `deppolicy:generate-deployer-policy` skill to cross-check the action list for the new resource
   types and record any additions.
 - [x] T039 Edit `modules/key-policy-statements/` and the platform key policy call in `kms.tf` to
@@ -743,7 +744,7 @@ deployer permissions.
 
 ## Phase 6: Examples and Contract Tests (Plan-Only Terratest)
 
-- [ ] T041 [P] Edit `examples/complete/tenants.auto.tfvars` to add to an existing tenant:
+- [x] T041 [P] Edit `examples/complete/tenants.auto.tfvars` to add to an existing tenant:
   - the spec Notes mapping `department_domain` (`Department`: `Finance → [finance]`,
     `FinOps → [finance, operations]`, `consumption` zone, `attribute_role`), with values from the
     platform domain vocabulary in `examples/complete/terraform.auto.tfvars`;
@@ -751,10 +752,14 @@ deployer permissions.
     different eligible principal so T014 rule 13 does not trigger).
 
   Update `examples/complete/outputs.tf` to expose `attribute_mappings` and `abac_trust_statements`.
-- [ ] T042 [P] Edit `examples/standalone-tenant/tenants.auto.tfvars` and
+  *Done 2026-12-31*: both mappings are on `sales` (so the standalone copy stays identical), and the
+  example vocabulary gains `operations`. Eligible principals and tag sources must be in the
+  deployment account, so the examples write `ACCOUNT_ID` and `main.tf` substitutes it after test
+  overrides are merged.
+- [x] T042 [P] Edit `examples/standalone-tenant/tenants.auto.tfvars` and
   `examples/standalone-tenant/outputs.tf` to add the same `department_domain` mapping (FR-001
   parity).
-- [ ] T043 Create `test/abac_test.go` (plan-only, unique names per run, following the
+- [x] T043 Create `test/abac_test.go` (plan-only, unique names per run, following the
   `helpers_test.go` patterns) with:
   - `TestAbacDescribeOnlyRole` (from T077): an `attribute_role` mapping with `access = "describe"`
     plans `reader_table["abac/..."]` with `DESCRIBE` only and `reader_database` unchanged.
@@ -803,18 +808,25 @@ deployer permissions.
     `examples/complete/outputs.tf`. Render the harness fixture's equivalents through
     `verify/fixture/outputs.tf`, using the `make test-verify-fixture` plan. Assert that both are
     byte-equal after JSON normalization, so FR-017 tests the shipped logic.
-- [ ] T044 Edit `test/validation_test.go` to add one table-driven case per T014 rule (16 rules).
+
+  *Done 2026-12-31, with three notes*: `TestAbacFixtureParity` is deferred until T079 adds the
+  fixture's ABAC half (follow-up bead). A plan-only run has no prior state, so
+  `TestAbacMethodSwitch` compares the two methods' plans, and the tenant-removal half of
+  `TestAbacEnabledFalse` is covered by `TestAbacNoMappingsUnchanged` (every ABAC address belongs to
+  the tenant with mappings). The generated-input comparison is `TestAbacGeneratedMatchesConfigured`
+  (T071), and the T044 and T071 validation cases are `TestAbacInvalidMappingsFailPlan`.
+- [x] T044 Edit `test/validation_test.go` to add one table-driven case per T014 rule (16 rules).
   Each asserts that the error contains the tenant name, mapping key, and offending value.
-- [ ] T045 [P] Edit `test/tenancy_test.go` so the type-parity test covers `attribute_mappings`, and
+- [x] T045 [P] Edit `test/tenancy_test.go` so the type-parity test covers `attribute_mappings`, and
   `test/deployer_test.go` so it asserts the new statements and that no new statement has
   `Resource: "*"` except the documented ones.
-- [ ] T071 Add a generated-input case to `examples/complete`: a `tenants/sales.abac.auto.tfvars.json`
+- [x] T071 Add a generated-input case to `examples/complete`: a `tenants/sales.abac.auto.tfvars.json`
   in the authztools shape (including `require_session_tags`), loaded by the plan's `fileset` locals
   block. In `test/abac_test.go`, assert it plans identically to the same mapping written in
   `attribute_mappings`, in both entry points. In `test/validation_test.go`, add cases for the T066
   and T067 rules (name in both maps, unknown tenant key, required key equal to the session key,
   empty required values).
-- [ ] T046 Add the `test-abac` target to `Makefile`
+- [x] T046 Add the `test-abac` target to `Makefile`
   (`go test -run 'TestAbac' ./...` in `test/`, with the same flags as existing targets) and add it
   to `help`. Run `make test-abac`, `make test-validation`, `make test-tenancy`, and
   `make test-deployer`. This is the contract checkpoint.
