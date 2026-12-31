@@ -112,6 +112,19 @@ Grants were made with the Lake Formation API. Everything was removed afterwards 
 
 - **Design impact**: well within the 5-minute SLO. The rule must match `aws.s3tables` events as
   well as Glue ones, because API-created tables emit no Glue event (plan R8 outcome).
+- **Field paths** (`cloudtrail lookup-events`; the rule in `modules/abac-reconciler/events.tf` matches
+  them, checked with `events test-event-pattern` on 2026-12-31):
+
+  | Event | Field paths |
+  |---|---|
+  | `s3tables:CreateTable`, `DeleteTable` | `requestParameters.{name, namespace, tableBucketARN}` |
+  | `glue:CreateTable` through Iceberg REST (Athena) | `requestParameters.{prefix: "catalogs/<acct>:s3tablescatalog:<bucket>", namespace, name}` |
+  | `glue:DeleteTable` (classic API) | `requestParameters.{databaseName, name}` |
+  | `lakeformation:AddLFTagsToResource` | `requestParameters.resource.{table, tableWithColumns, database}.{catalogId, databaseName or name}` |
+
+  The tenant's namespace is its database name in every zone, so the rule matches `namespace`,
+  `databaseName`, `resource.table.databaseName`, `resource.tableWithColumns.databaseName`, or
+  `resource.database.name` equal to the tenant name.
 
 ## S6: Non-admin grantable scope can make conditioned grants (T007)
 

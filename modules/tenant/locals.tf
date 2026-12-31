@@ -234,6 +234,40 @@ locals {
     for m in values(local.abac_mappings) : concat([m.session_tag_key], keys(m.require_session_tags), m.row_filter_keys)
   ])))
 
+  # Rendered to desired.json for the reconciler (native_grant only). Maps are sorted by key in
+  # jsonencode, so the package hash changes only when the config does. Every tenant zone is listed,
+  # so grants in a zone a mapping drops are still found and revoked (analysis G3).
+  abac_desired_state = {
+    version         = 1
+    tenant          = var.name
+    account_id      = local.account_id
+    name_prefix     = local.name_prefix
+    tenant_tag      = { key = local.tenant_tag_key, value = "member" }
+    eligibility_tag = "lakehouse:abac-eligible:${var.name}"
+    zone_key        = var.platform.lf_tags.zone.key
+    zones           = { for z in local.zones : z => { catalog_id = local.catalog_id[z], database = var.name } }
+    lf_keys = {
+      sensitivity = var.platform.lf_tags.sensitivity.key
+      domain      = var.platform.lf_tags.domain.key
+      regulations = var.platform.lf_tags.regulations
+    }
+    sensitivity_order = var.platform.lf_tags.sensitivity.values
+    mappings = {
+      for k, m in local.abac_native_mappings : k => {
+        session_tag_key      = m.session_tag_key
+        label                = m.label
+        values               = m.values
+        zones                = m.zones
+        eligible_principals  = m.eligible_principals
+        sensitivity_values   = m.sensitivity_values
+        regulations          = sort(tolist(m.regulations))
+        domains              = m.domains
+        require_session_tags = m.require_session_tags
+        row_filter           = m.row_filter
+      }
+    }
+  }
+
   # Role names fit IAM's 64 characters: names over 55 are cut and get a hash of the entry key
   abac_role_name = {
     for key, e in local.abac_role_entries : key => (

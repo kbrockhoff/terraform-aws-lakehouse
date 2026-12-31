@@ -420,7 +420,7 @@ mappings are unchanged.
 **Purpose**: `modules/abac-reconciler` and its tenant wiring. Skip T024–T032 if T009 rejected
 `native_grant`. T009 lists the native-only parts of later tasks that are skipped too.
 
-- [ ] T024 Edit `modules/tenant/locals.tf` to add `abac_desired_state`, used only when
+- [x] T024 Edit `modules/tenant/locals.tf` to add `abac_desired_state`, used only when
   `local.abac_native_enabled`. It is an object rendered to `desired.json`:
   - `version = 1`, `tenant = var.name`, `account_id`;
   - `tenant_tag = { key = local.tenant_tag_key, value = "member" }`;
@@ -433,7 +433,7 @@ mappings are unchanged.
 
   Use stable key ordering (`sort`) so the JSON, and therefore the code hash, only changes when the
   config does.
-- [ ] T025 [P] Create `modules/abac-reconciler/src/reconciler.py` (standard library plus boto3
+- [x] T025 [P] Create `modules/abac-reconciler/src/reconciler.py` (standard library plus boto3
   only) with a `handler(event, context)` and these pure functions, each unit-testable:
   - `load_desired(path)`: validates `version` and the required fields. Raises `ConfigError` on any
     problem, and the handler then makes **no** grant or revoke calls (fail closed).
@@ -481,7 +481,7 @@ mappings are unchanged.
     `Lakehouse/ABAC ReconcileErrors{Tenant}` = 1 through embedded metric format.
   - On every **successful** reconcile it puts `Lakehouse/ABAC ReconcileSuccess{Tenant}` = 1
     through embedded metric format. The staleness alarm in T027 uses it (analysis C7).
-- [ ] T026 [P] Create `modules/abac-reconciler/src/test_reconciler.py` (`unittest` plus
+- [x] T026 [P] Create `modules/abac-reconciler/src/test_reconciler.py` (`unittest` plus
   `botocore.stub.Stubber`, offline). It covers:
   - malformed config → no AWS calls;
   - the Cedar escaping and value ordering;
@@ -498,7 +498,7 @@ mappings are unchanged.
   - `revoke_all`, including the `tf.action = "delete"` routing;
   - an unconditioned grant in the list output that is left untouched;
   - two tenants' resources never mixed: the state lists only one tenant's catalogs.
-- [ ] T027 Create the `modules/abac-reconciler/` Terraform files:
+- [x] T027 Create the `modules/abac-reconciler/` Terraform files:
   - `versions.tf`: `aws >= 6.59.0`, `archive >= 2.7`.
   - `variables.tf`:
     - `name` (function name), `tenant`, `account_id`, `partition`, `region`;
@@ -564,7 +564,7 @@ mappings are unchanged.
       the same alarm actions. Its description states that relabeled-up tables or columns may keep
       native grants until the reconciler recovers.
   - `outputs.tf`: `function_arn`, `role_arn`, `log_group_name`, `dlq_arn`.
-- [ ] T028 Edit `modules/tenant/abac.tf` to add `module "abac_reconciler"`:
+- [x] T028 Edit `modules/tenant/abac.tf` to add `module "abac_reconciler"`:
   - `count = local.abac_native_enabled ? 1 : 0`, `source = "../abac-reconciler"`;
   - `name = "${local.name_prefix}-${var.name}-abac-reconciler"`;
   - `desired_state = local.abac_desired_state`;
@@ -574,7 +574,7 @@ mappings are unchanged.
   - retention, schedule, and boundary from `local.effective`.
 
   Add a precondition that the function name is at most 64 characters.
-- [ ] T029 Edit `modules/tenant/abac.tf` to give the reconciler its bounded grantable scope (FR-009,
+- [x] T029 Edit `modules/tenant/abac.tf` to give the reconciler its bounded grantable scope (FR-009,
   plan S6), with `count`-guarded resources that depend on `aws_lakeformation_resource_lf_tags.database`
   and `terraform_data.admin_guard`:
   - `aws_lakeformation_permissions.abac_reconciler_database`: principal = the reconciler role ARN,
@@ -594,25 +594,26 @@ mappings are unchanged.
   `grants_ready` input (a list of the grant IDs) that the invocation's `input` includes. Destroy
   then runs `revoke_all` before the scope grants are removed. Comment the ordering (plan, State
   Management).
-- [ ] T030 Edit `modules/abac-reconciler/events.tf` with the exact CloudTrail field paths recorded
+- [x] T030 Edit `modules/abac-reconciler/events.tf` with the exact CloudTrail field paths recorded
   in T007. Add a comment citing `sandbox-results.md` S5.
-- [ ] T031 Add the `test-abac-reconciler` target to `Makefile`:
-  `cd modules/abac-reconciler/src && python3 -I -m unittest -v test_reconciler.py`. It fails with a
+- [x] T031 Add the `test-abac-reconciler` target to `Makefile`:
+  `cd modules/abac-reconciler/src && python3 -I -m unittest discover -v -s . -p 'test_reconciler.py'`
+  (`-I` drops the current directory from `sys.path`, so a bare module name is not found). It fails with a
   message when `python3` is missing. Make `test` depend on it. Add `bandit -r modules/abac-reconciler/src -x test_reconciler.py`
   to `lint`. A missing tool fails with an install hint and does not count as a skip that passes.
-- [ ] T069 Edit the T024 `abac_desired_state` to carry each native mapping's `require_session_tags`,
+- [x] T069 Edit the T024 `abac_desired_state` to carry each native mapping's `require_session_tags`,
   and `modules/abac-reconciler/src/reconciler.py` to AND them into the condition (plan R1): per key,
   `context.iam.principalTags.hasTag("K2") && [..].contains(context.iam.principalTags.getTag("K2"))`,
   placed before the ownership marker. In `test_reconciler.py`, add cases: two required keys, the
   marker still parsed with required tags present, and a change to required values replacing (revoke,
   then grant) the conditioned grants.
-- [ ] T074 Edit `reconciler.py` and `test_reconciler.py` for the R3 outcome (FR-007 amended):
+- [x] T074 Edit `reconciler.py` and `test_reconciler.py` for the R3 outcome (FR-007 amended):
   `desired_grants` grants to `<account>:IAMPrincipals`, one grant per (mapping, resource), not per
   eligible principal; `cedar_condition` takes the tenant and always starts with the eligibility
   term for `lakehouse:abac-eligible:<tenant>`, before the mapped and required tags and the marker;
   `access = "describe"` mappings get `DESCRIBE` only. Tests: the eligibility term is present and
   first; two eligible principals produce one grant; the marker still parses.
-- [ ] T076 Add RLS management to `reconciler.py` (plan Compute step 4a, FR-020): ensure policy
+- [x] T076 Add RLS management to `reconciler.py` (plan Compute step 4a, FR-020): ensure policy
   `<prefix>-<tenant>-abac-<mapping>` with the mapping's expression and columns (update it when they
   change), and one LF-tag-expression attachment per eligible principal (tenant term + mapping
   zones). List the tenant's policies by name prefix; detach and delete the extra ones; `revoke_all`
@@ -621,7 +622,7 @@ mappings are unchanged.
   `DetachRLSPolicy`, and `ListRLSPolicyAttachments`, and the T038 deployer if Terraform calls any.
   Tests: create, update on expression change, extra attachment removed, `revoke_all`, and a filter
   never attached as a default policy.
-- [ ] T032 Run `make test-abac-reconciler`, `make check`, and `make lint`. This is the reconciler
+- [x] T032 Run `make test-abac-reconciler`, `make check`, and `make lint`. This is the reconciler
   checkpoint.
 
 **Checkpoint**: A `native_grant` mapping plans a reconciler with bounded scope. Without one, no
@@ -919,12 +920,14 @@ with the user's go-ahead.
 - [ ] T079 Edit `verify/fixture/abac.tf`, the seed, and `verify/matrix/full.yaml` (FR-017, FR-007,
   FR-020): tag the `abac_ng` eligible role with `lakehouse:abac-eligible:<tenant> = true`; give one
   native mapping a row filter `employee_id = ${context.iam.EmployeeId}` over a seeded table with an
-  `employee_id` column and a second table without it; add a describe-only mapping. Cases:
+  `employee_id` column and a second table without it; add a describe-only mapping, which must use
+  `method = "attribute_role"` (a conditioned `DESCRIBE` on a named table is rejected, sandbox S3).
+  Cases:
   - a role with the mapped tag but no eligibility tag reads nothing;
   - a session that sets the eligibility key as a session tag is denied by the trust fragment;
   - `EmployeeId=e1` reads only `e1` rows; no `EmployeeId` reads no rows; the table without the
     column returns no rows;
-  - the describe-only mapping lists the table and every `SELECT` is denied.
+  - the describe-only (attribute role) mapping lists the table and every `SELECT` is denied.
 - [ ] T053 Edit `verify/internal/matrix/matrix.go`, `matrix_test.go`, and `testdata/full_valid.yaml`
   so the new ops and personas validate. Update `verify/matrix/embed_test.go` counts. Run
   `make test-verify`.

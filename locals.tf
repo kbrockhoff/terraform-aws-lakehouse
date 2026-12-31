@@ -255,6 +255,16 @@ locals {
   # account-settings submodule creates it.
   supplied_catalog_kms_key_arn = var.account_settings_config.catalog_encryption.kms_key_arn
 
+  # Reconciler roles of tenants with a native_grant mapping (spec 004). They are Lake Formation
+  # read-only admins, because a non-admin grantor sees no table grants in ListPermissions and could
+  # not find its own marked grants (sandbox S6). Read-only admins cannot grant; the reconciler's
+  # grantable scope stays bounded by its tenant LF-TBAC grants. The names are predictable, so the
+  # settings do not wait on the tenant modules.
+  abac_reconciler_role_arns = sort([
+    for t, cfg in var.tenants : "arn:${local.partition}:iam::${local.account_id}:role/${local.name_prefix}-${t}-abac-reconciler"
+    if anytrue([for m in values(merge(cfg.attribute_mappings, try(var.abac_attribute_mappings[t], {}))) : m.method == "native_grant"])
+  ])
+
   # Every tenant persona known to the root; per-caller catalog encryption grants them key use.
   # Standalone tenants' personas are added through additional_key_user_arns.
   tenant_persona_arns = sort(distinct(flatten([

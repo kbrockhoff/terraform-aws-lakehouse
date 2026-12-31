@@ -69,3 +69,125 @@ resource "time_sleep" "abac_role_propagation" {
     role_arns = join(",", sort([for r in aws_iam_role.abac : r.arn]))
   }
 }
+
+# ----
+# Reconciler (native_grant method; plan Compute, Security)
+# ----
+
+locals {
+  abac_reconciler_name = "${local.name_prefix}-${var.name}-abac-reconciler"
+  # DESCRIBE on every value of the LF-tag keys the reconciler reads to evaluate resource labels
+  abac_reconciler_tag_values = merge(
+    { (local.tenant_tag_key) = ["member"] },
+    { (var.platform.lf_tags.zone.key) = var.platform.lf_tags.zone.values },
+    { (var.platform.lf_tags.sensitivity.key) = var.platform.lf_tags.sensitivity.values },
+    { (var.platform.lf_tags.domain.key) = var.platform.lf_tags.domain.values },
+    { for r, key in var.platform.lf_tags.regulations : key => ["no", "yes"] },
+  )
+}
+
+module "abac_reconciler" {
+  source = "../abac-reconciler"
+  count  = local.abac_native_enabled ? 1 : 0
+
+  name                     = local.abac_reconciler_name
+  tenant                   = var.name
+  account_id               = local.account_id
+  partition                = local.partition
+  region                   = local.region
+  desired_state            = local.abac_desired_state
+  zone_catalog_ids         = local.catalog_id
+  database_name            = var.name
+  kms_key_arn              = var.platform.kms_key_arn
+  log_retention_days       = local.effective.abac_reconciler_log_retention_days
+  schedule_expression      = local.effective.abac_reconcile_schedule
+  alarms_enabled           = local.effective.alarms_enabled
+  alarm_sns_topic_arn      = var.platform.alarm_sns_topic_arn
+  permissions_boundary_arn = local.effective.abac_permissions_boundary_arn
+  tags                     = local.tags
+
+  # The invocation input carries these IDs, so the reconcile runs after the scope grants, and the
+  # destroy-time revoke_all runs before they are removed (plan, State Management)
+  grants_ready = concat(
+    aws_lakeformation_permissions.abac_reconciler_database[*].id,
+    aws_lakeformation_permissions.abac_reconciler_table[*].id,
+    [for g in aws_lakeformation_permissions.abac_reconciler_tag : g.id],
+  )
+}
+
+# Bounded grantable scope (FR-009, sandbox S6): the reconciler can pass on only read access to this
+# tenant's resources and is not a data-lake admin. The scope covers all tenant zones, not only the
+# native mappings' zones: if it narrowed in place when a mapping dropped a zone, the reconciler would
+# lose sight of its own grants there before the invocation runs (analysis G3). Terraform orders
+# module internals per resource: the grants need only the role, and only the invocation waits for
+# the grants, so there is no cycle.
+
+# Lake Formation rejects grants to a role IAM has not propagated yet
+resource "time_sleep" "abac_reconciler_role" {
+  count = local.abac_native_enabled ? 1 : 0
+
+  create_duration = "15s"
+  triggers = {
+    role_arn = module.abac_reconciler[0].role_arn
+  }
+}
+resource "aws_lakeformation_permissions" "abac_reconciler_database" {
+  count = local.abac_native_enabled ? 1 : 0
+
+  principal                     = time_sleep.abac_reconciler_role[0].triggers.role_arn
+  permissions                   = ["DESCRIBE"]
+  permissions_with_grant_option = ["DESCRIBE"]
+
+  lf_tag_policy {
+    catalog_id    = local.account_id
+    resource_type = "DATABASE"
+    expression {
+      key    = local.tenant_tag_key
+      values = ["member"]
+    }
+    expression {
+      key    = var.platform.lf_tags.zone.key
+      values = sort(tolist(local.zones))
+    }
+  }
+
+  depends_on = [aws_lakeformation_resource_lf_tags.database, aws_lakeformation_lf_tag.tenant, terraform_data.admin_guard]
+}
+
+resource "aws_lakeformation_permissions" "abac_reconciler_table" {
+  count = local.abac_native_enabled ? 1 : 0
+
+  principal                     = time_sleep.abac_reconciler_role[0].triggers.role_arn
+  permissions                   = ["SELECT", "DESCRIBE"]
+  permissions_with_grant_option = ["SELECT", "DESCRIBE"]
+
+  lf_tag_policy {
+    catalog_id    = local.account_id
+    resource_type = "TABLE"
+    expression {
+      key    = local.tenant_tag_key
+      values = ["member"]
+    }
+    expression {
+      key    = var.platform.lf_tags.zone.key
+      values = sort(tolist(local.zones))
+    }
+  }
+
+  depends_on = [aws_lakeformation_resource_lf_tags.database, aws_lakeformation_lf_tag.tenant, terraform_data.admin_guard]
+}
+
+resource "aws_lakeformation_permissions" "abac_reconciler_tag" {
+  for_each = local.abac_native_enabled ? local.abac_reconciler_tag_values : {}
+
+  principal   = time_sleep.abac_reconciler_role[0].triggers.role_arn
+  permissions = ["DESCRIBE"]
+
+  lf_tag {
+    catalog_id = local.account_id
+    key        = each.key
+    values     = each.value
+  }
+
+  depends_on = [aws_lakeformation_lf_tag.tenant, terraform_data.admin_guard]
+}

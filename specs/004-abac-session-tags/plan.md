@@ -328,6 +328,14 @@ marked *sandbox* are undocumented and are confirmed by the first implementation 
       Availability).
     - The 5-minute SLO depends on CloudTrail-to-EventBridge latency, typically under 1 minute
       (*sandbox S5* measures it).
+  - *Outcome (sandbox, 2026-12-31)*: latency was 4–16 s. A table created through the S3 Tables API
+    emits only `aws.s3tables` `CreateTable`, so the rule matches `aws.glue`, `aws.lakeformation`,
+    and `aws.s3tables`. Those events carry the namespace (`requestParameters.namespace`), the Glue
+    database (`databaseName`), or the LF resource (`resource.{table,tableWithColumns}.databaseName`,
+    `resource.database.name`); the namespace is the tenant name in every zone, so the rule filters
+    on the tenant name with `$or` over those paths instead of catalog IDs (sandbox-results.md S5).
+    `UpdateLFTag` is left out: changing a key's allowed values moves no resource label, and the
+    schedule covers it.
   - **Outcome (sandbox, 2026-12-31; [sandbox-results.md](./sandbox-results.md) S5)**: `AddLFTagsToResource`, `glue:CreateTable`, and
     `s3tables:CreateTable` reached EventBridge 4 to 16 seconds after the call. A table created
     through the S3 Tables API emits only `aws.s3tables` `CreateTable`, no Glue event, so the rule
@@ -479,8 +487,8 @@ Principles v1.3.0. Every MUST is satisfied. The one deviation is recorded in Com
     7. Emit a structured JSON log line with counts and duration. A custom metric
        `ReconcileErrors` is used by the alarm.
   - **Triggers**:
-    - an EventBridge rule on the CloudTrail events from R8, filtered to the tenant's database names
-      and catalog IDs;
+    - an EventBridge rule on the CloudTrail events from R8, filtered to the tenant's namespace
+      (R8 outcome);
     - an EventBridge schedule, `rate(15 minutes)`;
     - `aws_lambda_invocation.reconcile`, with input carrying the `desired.json` hash so any config
       change re-invokes it, and `lifecycle_scope = "CRUD"`, so destroy sends `revoke_all` before
@@ -622,13 +630,20 @@ for `attribute_role` mappings:
   `aws:SourceArn` = the function ARN.
 - It is allowed:
   - `lakeformation:GrantPermissions`, `RevokePermissions`, `ListPermissions`,
-    `GetResourceLFTags`, and `BatchGrantPermissions` / `BatchRevokePermissions` on `*`
-    (Lake Formation has no resource-level permissions);
+    `GetResourceLFTags`, `GetDataAccess` (S3 Tables federation vends credentials even for Glue
+    metadata calls, sandbox S6), the RLS actions of step 4a, and `BatchGrantPermissions` /
+    `BatchRevokePermissions` on `*` (Lake Formation has no resource-level permissions);
   - `glue:GetCatalog`, `GetDatabase`, `GetTables`, and `GetTable` on the tenant's catalog and
     database ARNs;
   - `logs:CreateLogStream` and `PutLogEvents` on its log group;
   - `sqs:SendMessage` on its DLQ;
-  - `kms:GenerateDataKey` and `Decrypt` through `logs` and `sqs` on the platform key.
+  - `kms:GenerateDataKey` and `Decrypt` through `sqs` on the platform key (the Logs service
+    principal encrypts the log group under the key policy).
+- **Read-only admin** (*outcome, sandbox S6*): `ListPermissions` on a table returns nothing to a
+  non-admin grantor, so the root adds each reconciler role (predictable name
+  `<prefix>-<tenant>-abac-reconciler`) to the Lake Formation `read_only_admins` it owns. A
+  read-only admin lists every grant with its condition and still cannot grant outside its scope.
+  Where the deployment does not own the account settings, the owner adds the ARN (README).
 - **Lake Formation scope (FR-009)**: the tenant module grants the reconciler role
   `permissions = ["SELECT","DESCRIBE"]` and `permissions_with_grant_option = ["SELECT","DESCRIBE"]`
   through LF-tag expressions on tables and databases with the tenant term and **all of the
@@ -643,6 +658,7 @@ for `attribute_role` mappings:
     In that case the destroy-time `revoke_all` runs first.
 - *Sandbox S6*: confirm that a principal with grantable LF-TBAC permissions can make conditioned
   named-resource grants, since ABAC grants "need grantable permissions on the resource".
+  *Outcome*: confirmed in scope, refused out of scope (sandbox-results.md S6).
 
 **Native grants** (made by the reconciler, never grantable):
 

@@ -19,7 +19,7 @@ module "account_settings" {
     var.governance_config.admin_principal_arns,
     var.studio_config.enabled ? var.studio_config.integration_principal_arns : [],
   )
-  read_only_admin_principal_arns = var.governance_config.read_only_admin_principal_arns
+  read_only_admin_principal_arns = concat(var.governance_config.read_only_admin_principal_arns, local.abac_reconciler_role_arns)
   deployer_role_arn              = local.deployer_role_arn
 
   cross_account_version        = var.account_settings_config.cross_account_version

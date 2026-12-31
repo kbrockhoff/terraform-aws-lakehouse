@@ -126,6 +126,7 @@ Lake Formation does not enforce the roll-up, and the module does not detect drif
 
 | Name | Source | Version |
 | ---- | ------ | ------- |
+| <a name="module_abac_reconciler"></a> [abac\_reconciler](#module\_abac\_reconciler) | ../abac-reconciler | n/a |
 | <a name="module_abac_trust"></a> [abac\_trust](#module\_abac\_trust) | ../abac-trust-policy | n/a |
 | <a name="module_cost_estimation"></a> [cost\_estimation](#module\_cost\_estimation) | ../cost-estimation | n/a |
 | <a name="module_key_policy_statements"></a> [key\_policy\_statements](#module\_key\_policy\_statements) | ../key-policy-statements | n/a |
@@ -148,6 +149,9 @@ Lake Formation does not enforce the roll-up, and the module does not detect drif
 | [aws_lakeformation_lf_tag.metadata_writer](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_lf_tag) | resource |
 | [aws_lakeformation_lf_tag.row_filter](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_lf_tag) | resource |
 | [aws_lakeformation_lf_tag.tenant](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_lf_tag) | resource |
+| [aws_lakeformation_permissions.abac_reconciler_database](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
+| [aws_lakeformation_permissions.abac_reconciler_table](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
+| [aws_lakeformation_permissions.abac_reconciler_tag](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
 | [aws_lakeformation_permissions.metadata_reader](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
 | [aws_lakeformation_permissions.metadata_writer_database](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
 | [aws_lakeformation_permissions.metadata_writer_table](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_permissions) | resource |
@@ -178,6 +182,7 @@ Lake Formation does not enforce the roll-up, and the module does not detect drif
 | [aws_s3tables_table_bucket_policy.dedicated](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3tables_table_bucket_policy) | resource |
 | [terraform_data.admin_guard](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.share_guard](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
+| [time_sleep.abac_reconciler_role](https://registry.terraform.io/providers/hashicorp/time/latest/docs/resources/sleep) | resource |
 | [time_sleep.abac_role_propagation](https://registry.terraform.io/providers/hashicorp/time/latest/docs/resources/sleep) | resource |
 
 ## Inputs
