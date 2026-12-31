@@ -61,7 +61,7 @@ networking holds the tenant mapping contract instead, because every later tier d
 session-tag trust (S7) depend on, then add the shared defaults and provider. Design changes found here are recorded in
 `plan.md` before Phase 2 starts.
 
-- [ ] T001 Create `specs/004-abac-session-tags/sandbox-results.md` with one section for each plan
+- [x] T001 Create `specs/004-abac-session-tags/sandbox-results.md` with one section for each plan
   sandbox item S1–S7. Each section has the fields *Command*, *Observed*, *Date*, and
   *Design impact*. Add a final section, *Decision*, with these choices:
   - `native_grant` kept;
@@ -196,15 +196,15 @@ session-tag trust (S7) depend on, then add the shared defaults and provider. Des
     accordingly.
 
   Then, with the user's go-ahead, destroy the T002 scratch configuration.
-- [ ] T010 Amend `plan.md` (Security and Project Structure) to add the pure-data submodule
+- [x] T010 Amend `plan.md` (Security and Project Structure) to add the pure-data submodule
   `modules/abac-trust-policy`. It renders the attribute-role trust policy and has no resources, so
   `modules/tenant` and `verify/fixture/abac.tf` use one definition (FR-017 tests the shipped
   policy). Add a row to Complexity Tracking with the justification *"harness tests the shipped trust
   document, not a copy"*.
-- [ ] T011 [P] Edit `versions.tf`, `modules/tenant/versions.tf`, and every `examples/*/versions.tf`
+- [x] T011 [P] Edit `versions.tf`, `modules/tenant/versions.tf`, and every `examples/*/versions.tf`
   to add `archive = { source = "hashicorp/archive", version = ">= 2.7" }`. Run `make test-providers`
   so the offline provider cache and lock files include it.
-- [ ] T012 Edit `locals.tf`:
+- [x] T012 Edit `locals.tf`:
   - Add to every `environment_defaults` entry:
     - `abac_session_duration_seconds`: 43200 for None, Ephemeral, Development, and Testing; 3600
       for UAT, Production, and MissionCritical;
@@ -220,7 +220,7 @@ session-tag trust (S7) depend on, then add the shared defaults and provider. Des
     - `abac_role_budget = var.abac_config.role_budget`;
     - `abac_trust_policy_max_chars = var.abac_config.trust_policy_max_chars`.
   - Comment that adding contract fields is a minor change.
-- [ ] T013 Edit `modules/tenant/variables.tf` `var.platform.effective` to accept the six new fields
+- [x] T013 Edit `modules/tenant/variables.tf` `var.platform.effective` to accept the six new fields
   as `optional(...)`, with the Baseline defaults (`43200`, `30`, `"rate(15 minutes)"`, `""`,
   `1000`, `2048`), so contracts published by v0.5.0 still parse. In the same task, edit the root
   `variables.tf` to add `abac_config` exactly as in plan Environment Configuration, with

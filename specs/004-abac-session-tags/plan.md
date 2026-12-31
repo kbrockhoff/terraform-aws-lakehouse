@@ -534,7 +534,10 @@ for `attribute_role` mappings:
   - `max_session_duration = effective.abac_session_duration_seconds`;
   - the platform permissions boundary when configured
     (`account_settings_config.permissions_boundary_arn`, reused).
-- The trust policy (`data.aws_iam_policy_document.abac_trust`) has three statements:
+- The trust policy is rendered by the pure-data submodule `modules/abac-trust-policy` (no
+  resources; a `data.aws_iam_policy_document` and its `json` and `length` outputs). The tenant module
+  and the harness fixture `verify/fixture/abac.tf` both call it, so FR-017 tests the shipped
+  document, not a copy. It has three statements:
   1. **Allow** `sts:AssumeRole` and `sts:SetSourceIdentity` for `Principal.AWS` = the eligible
      principals, with the condition `StringEquals aws:PrincipalTag/<key>` = the tag values whose
      translation includes this label value. Each `require_session_tags` key adds
@@ -812,6 +815,7 @@ specs/004-abac-session-tags/
 │   │   ├── outputs.tf           # + attribute_mappings, abac_trust_statements
 │   │   └── versions.tf          # + hashicorp/archive
 │   ├── abac-eligible-check/     # NEW: one check + scoped aws_iam_role per eligible role (warning only)
+│   ├── abac-trust-policy/       # NEW: pure-data attribute-role trust document (no resources)
 │   ├── abac-reconciler/         # NEW submodule (only instantiated with native_grant mappings)
 │   │   ├── main.tf              # archive_file, aws_lambda_function, aws_lambda_invocation (CRUD)
 │   │   ├── events.tf            # EventBridge CloudTrail rule (tenant-filtered) + schedule + targets/permissions
@@ -969,6 +973,7 @@ covers the transitive case as an expected denial.
 | New input `abac_attribute_mappings` (root and tenant) | FR-001 (amended) requires mappings from a machine-generated input, such as authztools output, in both entry points, with the same validations. It is optional and defaults to `{}`. | Asking consumers to splice generated JSON into `var.tenants` would mix generated and hand-written config in one value, so neither a collision check nor the `source` marker would be possible. |
 | New root input `abac_config` | Gives the IAM role budget (F1), the trust-size limit (F2), and `environment_type = None` overrides for session, log-retention, and schedule defaults (C1). Every field is optional and bounded by validations. | Hard-coded limits would fail accounts with raised quotas. Spreading the fields across existing `*_config` objects would mix unrelated concerns. |
 | Reconciler supporting resources: execution role and policy, log group, DLQ and queue policy, two EventBridge rules with targets and permissions, a Lambda event-invoke config, the invocation, three alarms, and three grantable LF scope grants | Needed by FR-011 (native method), the NFR Performance (5-minute event path), and NFR Availability (schedule, retries, DLQ, staleness alarm). The principles require explicit log groups and encrypted queues. | No subset meets the 5-minute SLO and fail-closed recovery together. They exist only when a tenant has a `native_grant` mapping. |
+| Submodule `modules/abac-trust-policy` | Harness tests the shipped trust document, not a copy: the tenant module and `verify/fixture/abac.tf` render the attribute-role trust from one definition (FR-017). | A copy of the statements in the fixture would let the shipped policy drift from what the harness proves. |
 | Submodule `modules/abac-eligible-check` | FR-013 asks for a warning about the trust of operator-owned eligible roles. A scoped data source in a `check` is the only way to read a role that may not exist without failing the plan, and a `check` holds just one scoped data source, so `for_each` needs a module. | A top-level `data.aws_iam_role` fails the plan when a role is missing (analysis C2). |
 | Attribute-role inline policies (`aws_iam_role_policy.abac`) | The module owns the attribute roles, so it attaches the existing reader persona document itself (FR-008). | Leaving them unattached, as with operator-owned personas, would make the roles unusable. |
 | RLS policies and attachments made by the reconciler (FR-020) | Per-user row filters need RLS dynamic attributes (S8). No Terraform or CloudFormation resource exists, so the reconciler, which already exists for native mappings, manages them by name prefix. | Per-value data cells filters would grow with the number of identities, which the NFR Scalability forbids, and cannot reference session tags. |

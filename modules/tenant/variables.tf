@@ -24,6 +24,13 @@ variable "platform" {
       table_storage_class            = string
       # Optional so contracts published before this field still parse
       dml_workgroup_enabled = optional(bool, false)
+      # ABAC (spec 004), optional with Baseline defaults so v0.5.0 contracts still parse
+      abac_session_duration_seconds      = optional(number, 43200)
+      abac_reconciler_log_retention_days = optional(number, 30)
+      abac_reconcile_schedule            = optional(string, "rate(15 minutes)")
+      abac_permissions_boundary_arn      = optional(string, "")
+      abac_role_budget                   = optional(number, 1000)
+      abac_trust_policy_max_chars        = optional(number, 2048)
     })
     shared_storage_classification = string
     zones = map(object({

@@ -578,6 +578,56 @@ variable "alarms_config" {
 # Cost Estimation
 # ----
 
+variable "abac_config" {
+  description = <<-EOT
+    Attribute-based access settings (spec 004) that environment defaults do not cover.
+    - role_budget: maximum attribute roles across all tenants (default 1000, the default IAM role quota).
+    - trust_policy_max_chars: maximum attribute-role trust policy length (default 2048, the default IAM quota).
+    - session_duration_seconds: attribute-role session length; null uses the environment default.
+    - reconciler_log_retention_days: ABAC reconciler log retention; null uses the environment default.
+    - reconcile_schedule: reconciler safety schedule; null uses the environment default.
+  EOT
+  type = object({
+    role_budget                   = optional(number, 1000)
+    trust_policy_max_chars        = optional(number, 2048)
+    session_duration_seconds      = optional(number)
+    reconciler_log_retention_days = optional(number)
+    reconcile_schedule            = optional(string)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = var.abac_config.role_budget >= 1 && var.abac_config.role_budget <= 5000 && floor(var.abac_config.role_budget) == var.abac_config.role_budget
+    error_message = "abac_config.role_budget must be a whole number from 1 to 5000, got ${var.abac_config.role_budget}."
+  }
+
+  validation {
+    condition     = var.abac_config.trust_policy_max_chars >= 1 && var.abac_config.trust_policy_max_chars <= 4096 && floor(var.abac_config.trust_policy_max_chars) == var.abac_config.trust_policy_max_chars
+    error_message = "abac_config.trust_policy_max_chars must be a whole number from 1 to 4096, got ${var.abac_config.trust_policy_max_chars}."
+  }
+
+  validation {
+    condition = var.abac_config.session_duration_seconds == null || (
+      try(var.abac_config.session_duration_seconds >= 3600 && var.abac_config.session_duration_seconds <= 43200, false)
+    )
+    error_message = "abac_config.session_duration_seconds must be null or from 3600 to 43200 seconds."
+  }
+
+  validation {
+    condition = var.abac_config.reconciler_log_retention_days == null || contains(
+      [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653],
+      coalesce(var.abac_config.reconciler_log_retention_days, 0)
+    )
+    error_message = "abac_config.reconciler_log_retention_days must be null or a CloudWatch Logs retention value (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653)."
+  }
+
+  validation {
+    condition     = var.abac_config.reconcile_schedule == null || can(regex("^(rate|cron)\\(", coalesce(var.abac_config.reconcile_schedule, "x")))
+    error_message = "abac_config.reconcile_schedule must be null or an EventBridge rate(...) or cron(...) expression."
+  }
+}
+
 variable "cost_estimation_config" {
   description = "Configuration object for monthly cost estimation. catalog_kms_requests_per_month estimates Glue catalog metadata encryption requests to the catalog key in the deployment that owns the account settings."
   type = object({
