@@ -117,7 +117,9 @@ Gaps:
     such as "department X **and** an employee, not a contractor". Required tags never drive a label;
   - optionally, a **row filter** (FR-020);
   - the **access level**: read (describe and select, the default) or describe only. A describe-only
-    mapping gives metadata visibility of the matching data and no read;
+    mapping gives metadata visibility of the matching data and no read. It requires the
+    attribute-scoped identity method (FR-011): the native method can grant describe only on a whole
+    namespace (sandbox S9, 2026-12-31);
   - the remaining access dimensions that the mapping does not drive (allowed sensitivity values,
     regulations, and domains), with the same meaning and defaults as a static reader persona.
 - **FR-003**: A mapping MAY drive exactly one of these platform labels: **domain**,
@@ -154,6 +156,7 @@ Gaps:
   - a row filter is declared on an attribute-scoped identity mapping or a describe-only mapping, or
     breaks a rule of FR-020;
   - the access level is not read or describe;
+  - a describe-only mapping uses the native method (sandbox S9);
   - the evaluation method is not one of the two defined in FR-011.
 
 #### Access Behavior
@@ -237,6 +240,12 @@ Gaps:
   - deny any principal setting, overriding, or passing through a mapped or required tag key, or the
     reserved eligibility key (FR-007), on its own session,
     including through role chaining.
+  *Note (2026-12-31, sandbox S7)*: provenance is enforced at the eligible principal through the
+  `abac_trust_statements` fragment, which the sandbox confirmed blocks self-set, chained, transitive,
+  and reserved-key tags. `aws:FederatedProvider` could not be tested (no identity provider in the
+  sandbox), so attribute-role trust does not use it (deviation D1 stands). An SCP denying
+  `sts:TagSession` with `lakehouse:*` keys is required, because any role with unrestricted
+  `sts:TagSession` could otherwise claim eligibility.
 - **FR-013**: For identities the platform does not create (for example, existing federated roles
   listed in a mapping, which are the norm under the default native method), the platform MUST:
   - document the controls operators must have in place to prevent self-tagging;

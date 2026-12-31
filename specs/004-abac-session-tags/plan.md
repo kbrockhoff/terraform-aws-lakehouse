@@ -170,6 +170,10 @@ marked *sandbox* are undocumented and are confirmed by the first implementation 
       `&& hasTag("K2") && [...].contains(getTag("K2"))` to the same expression, so a conjunction
       is one grant (D4).
     - Exact, case-sensitive matching follows from Cedar string equality (FR-006).
+  - **Outcome (sandbox, 2026-12-31; [sandbox-results.md](./sandbox-results.md) S1)**: confirmed from real tagged Athena sessions. A
+    role's IAM tags appear in `principalTags` alongside its session tags, and a session tag
+    overrides a role tag with the same key. `[...].contains(getTag("K"))` on a set literal works,
+    so no `||` chain is needed.
 - **R2: ABAC limitations** (documented)
   - *Finding*: ABAC grants:
     - cannot use LF-tag policies;
@@ -184,6 +188,18 @@ marked *sandbox* are undocumented and are confirmed by the first implementation 
     - Eligible principals must be IAM role or user ARNs. Identity-store principals are rejected
       at plan time.
     - Grants are never grantable (FR-008).
+  - **Outcome (sandbox, 2026-12-31; [sandbox-results.md](./sandbox-results.md) S1, S3, S9)**:
+    - A conditioned grant on an LF-tag expression is rejected ("attribute expressions for TBAC
+      resources is not supported"), as documented.
+    - Catalog `DESCRIBE` is required (`CATALOG_NOT_FOUND` without it). The module's existing
+      unconditioned one-time grant to `IAMPrincipals` is enough; a conditioned one also works. The
+      reconciler does not grant at catalog level.
+    - Conditioned `DESCRIBE` **alone** on a named table, or on `TableWithColumns`, is rejected
+      ("Permissions modification is invalid"). It is accepted together with `SELECT`, and alone on
+      `TableWildcard`. Conditioned column `SELECT` plus database `DESCRIBE` is enough to query; the
+      table `DESCRIBE` is not needed.
+    - The S3 Tables catalog must be registered with Lake Formation (`modules/catalog-integration`);
+      on an IAM-federated catalog the LF grants have no effect.
 - **R3: Eligibility in native grants** (FR-007)
   - *Finding*: The docs show only the `IAMPrincipals` group as the grantee. A grant to
     `IAMPrincipals` with a tag condition would let **any** account principal with the tag read
@@ -220,6 +236,10 @@ marked *sandbox* are undocumented and are confirmed by the first implementation 
     - *Sandbox S4*: whether conditioned `TableWithColumns` is accepted. If it is not, the
       reconciler uses a column-only data cells filter per (table, distinct column set), named
       `<tenant>-abac-<hash>`.
+  - **Outcome (sandbox, 2026-12-31; [sandbox-results.md](./sandbox-results.md) S4)**: conditioned `TableWithColumns` is accepted.
+    Columns outside the grant are hidden (`SELECT *` returns the granted columns;
+    naming another column fails with `COLUMN_NOT_FOUND`). The data cells filter fallback is not
+    needed. The reconciler grants no table `DESCRIBE` (R2 outcome).
 - **R5: No Terraform support for `Condition`**
   - *Finding*: The schemas of `hashicorp/aws` 6.75.0, `hashicorp/awscc` 1.112.0, and
     `AWS::LakeFormation::PrincipalPermissions` have no condition.
@@ -239,6 +259,14 @@ marked *sandbox* are undocumented and are confirmed by the first implementation 
       (keyed by principal + resource; about USD 0 at this volume), written before each grant and
       deleted after each revoke. It is encrypted with the AWS-owned key and has point-in-time
       recovery off, because it is derived state.
+  - **Outcome (sandbox, 2026-12-31; [sandbox-results.md](./sandbox-results.md) S1, S6)**: `ListPermissions` returns the condition
+    verbatim, marker included, so the ledger fallback is not needed. A non-admin principal with
+    grantable LF-TBAC scope can make conditioned named grants inside the scope and is refused
+    outside it, but `ListPermissions` on a table returns nothing to it. The reconciler role
+    therefore needs a Lake Formation **read-only admin** entry (`ReadOnlyAdmins`, owned by
+    `modules/account-settings`) to find its marked grants; with that entry it still cannot grant
+    outside its scope. It also needs `lakeformation:GetDataAccess`, because S3 Tables federation
+    vends credentials for Glue metadata calls.
 - **R6: Trust conditions for session tags**
   - *Finding*:
     - `aws:PrincipalTag/<key>` in a role trust policy evaluates the caller's session tags,
@@ -264,6 +292,22 @@ marked *sandbox* are undocumented and are confirmed by the first implementation 
     trust adds `StringEquals aws:FederatedProvider` = the mapping's `trusted_tag_sources` that are
     SAML or OIDC provider ARNs. When a mapping lists only role sources, or S7 shows the key is
     absent, provenance is enforced at the eligible principal. That case is spec deviation D1.
+  - **Outcome (sandbox, 2026-12-31; [sandbox-results.md](./sandbox-results.md) S7)**:
+    - Attribute-role trust (statements 1 to 3): a matching non-transitive tag is allowed; a wrong
+      value or a missing tag is denied; a **transitive** mapped tag is denied (the chained call is a
+      `sts:TagSession` that statement 2 denies).
+    - Without the `abac_trust_statements` fragment, an eligible session can re-assume its own role
+      with a self-set `Department`. That gains native access and also passes the attribute-role
+      trust, which cannot tell a self-set tag from an asserted one.
+    - With the fragment, self-chaining with a mapped key, the reserved eligibility key, and a
+      transitive mapped key are all denied; the trusted source still succeeds. This is the FR-013
+      release gate, and it passes.
+    - Any role whose trust allows unrestricted `sts:TagSession`, not only eligible roles, can set
+      the reserved eligibility key as a session tag and pass the native condition. The SCP in R3 is
+      therefore required, not advisory.
+    - `aws:FederatedProvider` was not tested: the sandbox has no SAML or OIDC provider. Provenance
+      is enforced at the eligible principal (spec D1, FR-012 note), and `federated_providers` is
+      always `[]` (T018).
 - **R7: Authorized session tag values** (`AuthorizedSessionTagValueList`)
   - *Finding*: This account setting applies only to third-party engine integrations, such as the
     `Amazon EMR` value.
@@ -284,6 +328,10 @@ marked *sandbox* are undocumented and are confirmed by the first implementation 
       Availability).
     - The 5-minute SLO depends on CloudTrail-to-EventBridge latency, typically under 1 minute
       (*sandbox S5* measures it).
+  - **Outcome (sandbox, 2026-12-31; [sandbox-results.md](./sandbox-results.md) S5)**: `AddLFTagsToResource`, `glue:CreateTable`, and
+    `s3tables:CreateTable` reached EventBridge 4 to 16 seconds after the call. A table created
+    through the S3 Tables API emits only `aws.s3tables` `CreateTable`, no Glue event, so the rule
+    must match both sources.
 - **R9: Audit attribution** (FR-015)
   - *Finding*:
     - `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` CloudTrail events record the session
@@ -513,6 +561,7 @@ message naming the tenant, mapping, and value. A mapping fails when:
 - a `require_session_tags` key fails the key rules above or equals the mapping's
   `session_tag_key`, or its value list is empty or holds an empty value;
 - `access` is not `read` or `describe`;
+- `access = "describe"` with `method = "native_grant"` (sandbox S9);
 - `row_filter` is set when `method` is not `native_grant` or `access` is `describe`; its `columns`
   is empty or names a type outside the RLS attachment types; its `expression` is longer than
   2,048 characters; or a `${context.iam.<key>}` it references starts with `aws:` or `lakehouse:`.
@@ -597,8 +646,10 @@ for `attribute_role` mappings:
 
 **Native grants** (made by the reconciler, never grantable):
 
-- Tables: `SELECT` on `TableWithColumns` (the matching columns) and `DESCRIBE` on the table. With
-  `access = "describe"`, only `DESCRIBE` on the table.
+- Tables: `SELECT` on `TableWithColumns` (the matching columns); no table `DESCRIBE` (R2 outcome).
+  With `access = "describe"`, Lake Formation accepts a conditioned `DESCRIBE` only on
+  `TableWildcard`, which lists every table and column name in the namespace (sandbox S9), so
+  `access = "describe"` requires `method = "attribute_role"` (new validation).
 - Databases: `DESCRIBE` on each tenant database in the mapping zones, with the same condition (all
   tag values of the mapping).
 - The principal is `<account>:IAMPrincipals` (R3 outcome). The condition is built per R1, prefixed

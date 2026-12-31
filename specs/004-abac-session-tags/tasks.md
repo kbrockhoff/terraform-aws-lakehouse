@@ -67,7 +67,7 @@ session-tag trust (S7) depend on, then add the shared defaults and provider. Des
   - `native_grant` kept;
   - `native_grant` kept with the IAMPrincipals + principal-ARN fallback;
   - `native_grant` rejected (plan, decision rule).
-- [ ] T002 Write a throwaway scratch configuration under the session scratchpad, not in the repo.
+- [x] T002 Write a throwaway scratch configuration under the session scratchpad, not in the repo.
   Ask the user before applying it. It creates in sandbox `492637581429` (us-east-1):
   - a role `abac-s-eligible`, trusting the runner with `sts:AssumeRole` and `sts:TagSession`;
   - a role `abac-s-other` with the same trust;
@@ -77,7 +77,7 @@ session-tag trust (S7) depend on, then add the shared defaults and provider. Des
 
   Record the resource names in `sandbox-results.md`. Every later sandbox task reuses this scratch
   setup, and T009 destroys it.
-- [ ] T003 Sandbox item **S1**. Using the AWS CLI as a data-lake admin, run
+- [x] T003 Sandbox item **S1**. Using the AWS CLI as a data-lake admin, run
   `aws lakeformation grant-permissions` with:
   - principal = the `abac-s-eligible` role ARN;
   - resource = table `t_fin`;
@@ -105,24 +105,24 @@ session-tag trust (S7) depend on, then add the shared defaults and provider. Des
   (`lakehouse:abac-eligible:s = true`), and that IAM tag on `abac-s-eligible` only. Record whether
   the role's IAM tag appears in `principalTags` for a real session, and that `abac-s-other` with
   `Department=Finance` is denied.
-- [ ] T004 Sandbox item **S2**. Deploy a one-line scratch Lambda on `python3.13` `arm64` that prints
+- [x] T004 Sandbox item **S2**. Deploy a one-line scratch Lambda on `python3.13` `arm64` that prints
   `boto3.__version__`. It also calls `botocore` model introspection to check that the
   `GrantPermissions` input shape has a `Condition` member. Record the result. If `Condition` is
   missing, record the minimum boto3 version that has it, to be bundled in T027.
-- [ ] T005 Sandbox item **S3**. With only the S1 conditioned table grant, run Athena
+- [x] T005 Sandbox item **S3**. With only the S1 conditioned table grant, run Athena
   `SHOW TABLES` and `SELECT` as the eligible session. Then:
   1. add a conditioned `DESCRIBE` on the namespace database, and retry;
   2. add a conditioned `DESCRIBE` on catalog `<account>:s3tablescatalog/<bucket>`, and retry.
 
   Record the minimum set of grants that lets Athena list and query the table.
-- [ ] T006 Sandbox item **S4**. Grant the eligible role, with the same condition, `SELECT` on
+- [x] T006 Sandbox item **S4**. Grant the eligible role, with the same condition, `SELECT` on
   `TableWithColumns` for `t_fin` excluding the restricted column. Check that:
   - `SELECT *` returns only the granted columns;
   - selecting the restricted column fails.
 
   If a conditioned `TableWithColumns` is rejected, repeat with a column-only data cells filter, and
   record which shape works (plan R4).
-- [ ] T007 Sandbox items **S5** and **S6**. Measure S5 first, then check S6.
+- [x] T007 Sandbox items **S5** and **S6**. Measure S5 first, then check S6.
   1. **S5**: Create a scratch EventBridge rule with source `aws.lakeformation` / `aws.glue`,
      `detail-type` "AWS API Call via CloudTrail", and event names `AddLFTagsToResource`,
      `RemoveLFTagsFromResource`, `CreateTable`, `DeleteTable`, and `UpdateTable`. Its target is a
@@ -135,7 +135,7 @@ session-tag trust (S7) depend on, then add the shared defaults and provider. Des
      with grant option through an LF-tag expression covering `s_domain=finance`. As that role:
      - make the S1 conditioned grant on `t_fin`, which must succeed;
      - make it on `t_mkt`, which must fail.
-- [ ] T008 Sandbox item **S7** (session-tag trust; analysis S3, S4; D15). In the T002
+- [x] T008 Sandbox item **S7** (session-tag trust; analysis S3, S4; D15). In the T002
   scratch configuration, add a role `abac-s-attr` whose trust is the rendered
   `modules/abac-trust-policy` statements. Write them by hand for now, to the plan Security text,
   with eligible principal = `abac-s-eligible`, `tag_key = Department`, and
@@ -162,13 +162,13 @@ session-tag trust (S7) depend on, then add the shared defaults and provider. Des
      this is the FR-013 release gate.
 
   Record every result in the S7 section of `specs/004-abac-session-tags/sandbox-results.md`.
-- [ ] T080 Sandbox item **S9** (describe-only mappings, plan S9). In the T002 scratch setup, grant
+- [x] T080 Sandbox item **S9** (describe-only mappings, plan S9). In the T002 scratch setup, grant
   `DESCRIBE` only on `t_fin`: once through an LF-tag expression to `abac-s-eligible`, once to
   `IAMPrincipals` with the eligibility condition. Check with `aws lakeformation analyze-access` and
   from Athena that the table is listed, record which column metadata `glue:GetTable` returns
   (including the `s_sens=restricted` column), and that `SELECT` is denied. Record the result in
   `sandbox-results.md` under S9.
-- [ ] T009 Record the T003–T008 results in `specs/004-abac-session-tags/sandbox-results.md` and fill
+- [x] T009 Record the T003–T008 results in `specs/004-abac-session-tags/sandbox-results.md` and fill
   in its *Decision* section.
   - **If S1 or S6 failed**: update `plan.md`, Research Findings R3 and Complexity Tracking,
     following the decision rule.
