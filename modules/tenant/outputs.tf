@@ -45,7 +45,8 @@ output "kms_key_arn" {
 
 output "persona_policy_json" {
   description = "Least-privilege IAM policy JSON per persona, keyed <steward|writer|reader>/<key>. Attach to the persona roles; the module does not."
-  value       = { for k, d in data.aws_iam_policy_document.persona : k => d.json }
+  # Attribute roles (abac/) are attached by the module itself
+  value = { for k, d in data.aws_iam_policy_document.persona : k => d.json if !startswith(k, "abac/") }
 }
 
 output "monthly_cost_estimate" {

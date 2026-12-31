@@ -367,6 +367,12 @@ variable "tenant" {
   }
 
   # ---- Attribute mappings (spec 004 FR-001 to FR-004, FR-007, FR-020) ----
+  # Attribute roles share the reader grant resources under "abac/" keys
+  validation {
+    condition     = alltrue([for k in keys(var.tenant.readers) : !startswith(k, "abac/")])
+    error_message = "Tenant ${var.name}: reader keys must not start with abac/, which is reserved for attribute roles."
+  }
+
   # Every rule ranges over the configured and generated mappings together, so both sources get the
   # same checks. A generated mapping may not reuse a configured mapping's name.
   validation {

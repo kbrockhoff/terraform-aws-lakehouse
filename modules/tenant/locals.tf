@@ -59,11 +59,16 @@ locals {
   }
   # Grants are unioned per principal, so every reader entry of a principal carries the exclusion
   # keys of all row-filtered entries of that principal
-  reader_row_filter_keys = {
-    for k, r in var.tenant.readers : k => [
-      for fr, key in local.row_filter_tag_key : key if var.tenant.readers[fr].principal_arn == r.principal_arn
-    ]
-  }
+  # Attribute roles are never row-filter readers, and no eligible principal is row-filtered
+  # (variables.tf rule 14), so their entries carry no exclusion keys
+  reader_row_filter_keys = merge(
+    {
+      for k, r in var.tenant.readers : k => [
+        for fr, key in local.row_filter_tag_key : key if var.tenant.readers[fr].principal_arn == r.principal_arn
+      ]
+    },
+    { for k in keys(local.abac_role_entries) : "abac/${k}" => [] },
+  )
 
   # Database labels: the tenant's most restrictive values, so unlabeled tables fail closed
   database_labels = merge(
@@ -101,15 +106,29 @@ locals {
       zones         = sort(coalesce(w.zones, tolist(local.zones)))
     }
   }
-  reader_grants = {
+  static_reader_grants = {
     for k, r in var.tenant.readers : k => {
       principal_arn      = r.principal_arn
       zones              = sort(coalesce(r.zones, tolist(local.zones)))
       sensitivity_values = r.sensitivity_values
       regulations        = r.regulations
       domains            = r.domains
+      describe_only      = false
     }
   }
+  # Attribute roles reuse the reader grant resources under "abac/" keys, which come from config,
+  # so for_each stays known at plan. With no mappings the static reader addresses are unchanged.
+  # access = "describe" mappings get DESCRIBE only on tables (T077).
+  reader_grants = merge(local.static_reader_grants, {
+    for k, e in local.abac_role_entries : "abac/${k}" => {
+      principal_arn      = aws_iam_role.abac[k].arn
+      zones              = e.zones
+      sensitivity_values = e.sensitivity_values
+      regulations        = e.regulations
+      domains            = e.domains
+      describe_only      = e.access == "describe"
+    }
+  })
   row_filters = var.tenant.row_filters
 
   # Metadata personas (FR-012): schema access without data. Metadata writers alter and drop only

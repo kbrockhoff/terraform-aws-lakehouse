@@ -222,14 +222,14 @@ resource "aws_lakeformation_permissions" "reader_database" {
     }
   }
 
-  depends_on = [aws_lakeformation_resource_lf_tags.database, aws_lakeformation_lf_tag.tenant, terraform_data.admin_guard]
+  depends_on = [aws_lakeformation_resource_lf_tags.database, aws_lakeformation_lf_tag.tenant, terraform_data.admin_guard, time_sleep.abac_role_propagation]
 }
 
 resource "aws_lakeformation_permissions" "reader_table" {
   for_each = local.reader_grants
 
   principal   = each.value.principal_arn
-  permissions = ["SELECT", "DESCRIBE"]
+  permissions = each.value.describe_only ? ["DESCRIBE"] : ["SELECT", "DESCRIBE"]
 
   lf_tag_policy {
     catalog_id    = local.account_id
@@ -243,7 +243,7 @@ resource "aws_lakeformation_permissions" "reader_table" {
     }
   }
 
-  depends_on = [aws_lakeformation_resource_lf_tags.database, aws_lakeformation_lf_tag.tenant, aws_lakeformation_lf_tag.row_filter, terraform_data.admin_guard]
+  depends_on = [aws_lakeformation_resource_lf_tags.database, aws_lakeformation_lf_tag.tenant, aws_lakeformation_lf_tag.row_filter, terraform_data.admin_guard, time_sleep.abac_role_propagation]
 }
 
 # Metadata readers: DESCRIBE on the databases and tables in their zones. DESCRIBE shows the full
