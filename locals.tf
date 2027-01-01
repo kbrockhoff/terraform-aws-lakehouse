@@ -270,7 +270,7 @@ locals {
 
   # Every tenant persona known to the root; per-caller catalog encryption grants them key use.
   # Standalone tenants' personas are added through additional_key_user_arns.
-  tenant_persona_arns = sort(distinct(flatten([
+  tenant_persona_arns = sort(distinct(flatten(concat([
     for t in values(var.tenants) : concat(
       t.stewards,
       [for w in values(t.writers) : w.principal_arn],
@@ -278,7 +278,19 @@ locals {
       [for m in values(t.metadata_readers) : m.principal_arn],
       [for m in values(t.metadata_writers) : m.principal_arn],
     )
-  ])))
+    ],
+    # Native ABAC eligible principals query with their own role (spec 004)
+    [for t, cfg in var.tenants : [
+      for m in values(merge(cfg.attribute_mappings, try(var.abac_attribute_mappings[t], {}))) : m.eligible_principals if m.method == "native_grant"
+    ]],
+  ))))
+
+  # Attribute roles are created in the tenant modules after the catalog key, and KMS rejects a key
+  # policy naming a role that does not exist yet, so they are matched by name pattern instead
+  abac_attribute_role_patterns = sort([
+    for t, cfg in var.tenants : "arn:${local.partition}:iam::${local.account_id}:role/${local.name_prefix}-${t}-abac-*"
+    if anytrue([for m in values(merge(cfg.attribute_mappings, try(var.abac_attribute_mappings[t], {}))) : m.method == "attribute_role"])
+  ])
 
   # Lake Formation data-access role: created by the catalog-integration submodule, or passed in
   # by secondary deployments

@@ -38,6 +38,23 @@ module "tenant_sales" {
 }
 ```
 
+## Attribute mappings
+
+A tenant's `attribute_mappings` (or generated `abac_attribute_mappings`) grant access from identity
+session tags (spec 004). Before a `native_grant` mapping is used, the controls in the root README's
+[Trusted Session Tag Prerequisites](../../README.md#trusted-session-tag-prerequisites) must be in
+place:
+
+- each eligible role carries the `abac_trust_statements` output in its trust policy and the
+  `abac_eligibility_tag` IAM tag;
+- an organization SCP denies `sts:TagSession` with `lakehouse:*` keys, and limits
+  `iam:TagRole`/`iam:UntagRole` on `lakehouse:abac-eligible:*` to the pipeline. Without it, any role
+  whose trust allows unrestricted `sts:TagSession` can claim eligibility for the tenant.
+
+A standalone tenant in `per_caller` catalog encryption mode must also add its ABAC identities to
+the platform's `catalog_encryption.additional_key_user_arns`. A row filter needs AWS CLI v2 and bash
+where the tenant is applied.
+
 ## Sharing the platform contract
 
 The `platform_contract` output contains identifiers and settings only, no secrets. Pipelines can

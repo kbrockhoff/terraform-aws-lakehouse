@@ -2,8 +2,10 @@ package test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -334,6 +336,17 @@ func TestCatalogEncryptionModes(t *testing.T) {
 				require.True(t, usersStmt)
 				assert.Contains(t, strs(block(users, "principals")["identifiers"]), "arn:aws:iam::123456789012:role/sales-steward", "tenant personas are key users")
 				assert.NotEmpty(t, conditionValues(users, "kms:EncryptionContext:glue_catalog_id"), "key use is limited to this catalog")
+
+				// Spec 004 (PR #15 review): native eligible principals are key users, and attribute roles,
+				// created after the key, are matched by name pattern
+				ids := strs(block(users, "principals")["identifiers"])
+				assert.True(t, slices.ContainsFunc(ids, func(a string) bool { return strings.HasSuffix(a, ":role/sales-bi") }),
+					"native eligible principal sales-bi is a key user: %v", ids)
+				patterns, ok := stmts["AllowCatalogKeyUserPatterns"]
+				require.True(t, ok, "attribute roles need the pattern statement")
+				assert.Equal(t, []string{fmt.Sprintf("arn:aws:iam::%s:role/%s-sales-abac-*", accountOf(ids), vars["name_prefix"])},
+					conditionValues(patterns, "aws:PrincipalArn"))
+				assert.NotEmpty(t, conditionValues(patterns, "kms:EncryptionContext:glue_catalog_id"))
 			}
 		})
 	}
@@ -625,4 +638,14 @@ func TestCatalogKeyDistinctFromPlatformKey(t *testing.T) {
 	_, err = terraform.InitAndPlanE(t, exampleOptions(t, "complete", vars))
 	require.Error(t, err)
 	assert.True(t, strings.Contains(spaces.ReplaceAllString(err.Error(), " "), "is a table-storage or query-results key"), err.Error())
+}
+
+// accountOf returns the account ID of the first role ARN ending in :role/sales-bi.
+func accountOf(arns []string) string {
+	for _, a := range arns {
+		if strings.HasSuffix(a, ":role/sales-bi") {
+			return strings.Split(a, ":")[4]
+		}
+	}
+	return ""
 }

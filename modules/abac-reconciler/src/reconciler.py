@@ -320,10 +320,18 @@ def rls_policy_name(state, mapping):
     return f"{state['name_prefix']}-{state['tenant']}-abac-{mapping}"
 
 
+def native_eligible(state):
+    """Every eligible principal of the tenant's native mappings. Native grants accept any principal
+    carrying the tenant's eligibility tag (FR-007), so a row filter must bind all of them, not only
+    the principals its own mapping names."""
+    return sorted({p for m in state["mappings"].values() for p in m["eligible_principals"]})
+
+
 def desired_rls(state):
-    """{policy name: {expression, columns, attachments: {principal: resource}}}"""
+    """{policy name: {mapping, expression, columns, attachments: {principal: resource}}}"""
     out = {}
     tt = state["tenant_tag"]
+    principals = native_eligible(state)
     for name, m in sorted(state["mappings"].items()):
         rf = m.get("row_filter")
         if not rf:
@@ -333,9 +341,10 @@ def desired_rls(state):
             {"TagKey": state["zone_key"], "TagValues": sorted(m["zones"])},
         ]}}
         out[rls_policy_name(state, name)] = {
+            "mapping": name,
             "expression": rf["expression"],
             "columns": dict(sorted(rf["columns"].items())),
-            "attachments": {p: resource for p in sorted(m["eligible_principals"])},
+            "attachments": {p: resource for p in principals},
         }
     return out
 
@@ -363,8 +372,13 @@ def _paged(call, key, **kw):
             return items
 
 
-def reconcile_rls(lf, state, revoke_all=False):
-    """Ensure policies and attachments owned by the tenant's name prefix. Returns counts."""
+def reconcile_rls(lf, state, revoke_all=False, before_unfiltered=None):
+    """Ensure policies and attachments owned by the tenant's name prefix.
+
+    before_unfiltered(mapping) runs before a step that leaves a filtered mapping without its filter
+    (replacing the policy), so the caller can revoke that mapping's grants first. A failure on one
+    policy does not stop the others. Returns (counts, mappings whose filter is not in place).
+    """
     prefix = f"{state['name_prefix']}-{state['tenant']}-abac-"
     want = {} if revoke_all else desired_rls(state)
     have = {p["Name"]: p for p in _paged(lf.list_rls_policies, "RLSPolicies") if p["Name"].startswith(prefix)}
@@ -389,32 +403,43 @@ def reconcile_rls(lf, state, revoke_all=False):
         sync_attachments(name, {})
         lf.delete_rls_policy(Name=name)
         counts["rls_deleted"] += 1
+    failed = set()
     for name, spec in want.items():
-        columns = [{"Name": c, "Type": t} for c, t in spec["columns"].items()]
-        current = have.get(name)
-        if current is not None:
-            current_columns = {c["Name"]: c["Type"] for c in current.get("AttachmentColumns", [])}
-            if current_columns != spec["columns"]:
-                # Columns cannot be updated in place: detach, delete, and recreate
-                sync_attachments(name, {})
-                lf.delete_rls_policy(Name=name)
-                counts["rls_deleted"] += 1
-                current = None
-            elif current.get("FilterExpression") != spec["expression"]:
-                lf.update_rls_policy(Name=name, FilterExpression=spec["expression"])
-                counts["rls_updated"] += 1
-        if current is None:
-            lf.create_rls_policy(Name=name, AttachmentColumns=columns, FilterExpression=spec["expression"])
-            counts["rls_created"] += 1
-            missing = dict(spec["attachments"])
-        else:
-            missing = sync_attachments(name, spec["attachments"])
-        for principal, resource in missing.items():
-            # No condition and never SetDefault: conditions are rejected on role and LF-tag
-            # attachments, and the dynamic attribute already fails closed (sandbox S8)
-            lf.attach_rls_policy(Name=name, Principal={"DataLakePrincipalIdentifier": principal}, Resource=resource)
-            counts["rls_attached"] += 1
-    return counts
+        try:
+            ensure_policy(lf, name, spec, have.get(name), counts, sync_attachments, before_unfiltered)
+        except Exception as e:  # noqa: BLE001 - isolate each policy; the caller withholds its grants and raises
+            print(json.dumps({"rls_error": name, "error": str(e)}))
+            failed.add(spec["mapping"])
+    return counts, failed
+
+
+def ensure_policy(lf, name, spec, current, counts, sync_attachments, before_unfiltered):
+    columns = [{"Name": c, "Type": t} for c, t in spec["columns"].items()]
+    if current is not None:
+        current_columns = {c["Name"]: c["Type"] for c in current.get("AttachmentColumns", [])}
+        if current_columns != spec["columns"]:
+            # Columns cannot be updated in place: detach, delete, and recreate. The mapping's grants
+            # go first, so no session reads its tables while the filter is gone.
+            if before_unfiltered:
+                before_unfiltered(spec["mapping"])
+            sync_attachments(name, {})
+            lf.delete_rls_policy(Name=name)
+            counts["rls_deleted"] += 1
+            current = None
+        elif current.get("FilterExpression") != spec["expression"]:
+            lf.update_rls_policy(Name=name, FilterExpression=spec["expression"])
+            counts["rls_updated"] += 1
+    if current is None:
+        lf.create_rls_policy(Name=name, AttachmentColumns=columns, FilterExpression=spec["expression"])
+        counts["rls_created"] += 1
+        missing = dict(spec["attachments"])
+    else:
+        missing = sync_attachments(name, spec["attachments"])
+    for principal, resource in missing.items():
+        # No condition and never SetDefault: conditions are rejected on role and LF-tag
+        # attachments, and the dynamic attribute already fails closed (sandbox S8)
+        lf.attach_rls_policy(Name=name, Principal={"DataLakePrincipalIdentifier": principal}, Resource=resource)
+        counts["rls_attached"] += 1
 
 
 # ----
@@ -422,26 +447,60 @@ def reconcile_rls(lf, state, revoke_all=False):
 # ----
 
 
+class RowFilterError(Exception):
+    """A row filter could not be put in place; its mapping's grants were withheld."""
+
+
 def reconcile(lf, glue, state, revoke_all=False):
+    """Revoke unwanted grants, put row filters in place, then grant.
+
+    A filtered mapping's grants are made only once its filter is attached, and are revoked while
+    it is not, so no session reads a filtered mapping's tables without the filter.
+    """
     tables = list_tables(lf, glue, state)
-    want = set() if revoke_all else desired_grants(state, tables)
+    by_mapping = {} if revoke_all else {
+        name: desired_grants({**state, "mappings": {name: m}}, tables) for name, m in state["mappings"].items()
+    }
     have = actual_grants(lf, state, tables)
+    present = set(have)
     principal = {"DataLakePrincipalIdentifier": f"{state['account_id']}:IAMPrincipals"}
-    revoked = granted = 0
+    counts = {"revoked": 0, "granted": 0}
+
+    def wanted(excluded=()):
+        return set().union(set(), *(g for name, g in by_mapping.items() if name not in excluded))
+
+    def revoke(keys):
+        for key in sorted(keys & present, key=repr):
+            entry = have[key]
+            lf.revoke_permissions(Principal=entry["Principal"], Resource=entry["Resource"],
+                                  Permissions=entry["Permissions"], Condition={"Expression": entry["Condition"]["Expression"]})
+            present.discard(key)
+            counts["revoked"] += 1
+
     # Revoke before grant, so a replaced condition never leaves both in place
-    for key in sorted(set(have) - want, key=repr):
-        entry = have[key]
-        lf.revoke_permissions(Principal=entry["Principal"], Resource=entry["Resource"],
-                              Permissions=entry["Permissions"], Condition={"Expression": entry["Condition"]["Expression"]})
-        revoked += 1
-    for key in sorted(want - set(have), key=repr):
+    revoke(present - wanted())
+    unfiltered = set()
+
+    def before_unfiltered(mapping):
+        unfiltered.add(mapping)
+        revoke(present - wanted(unfiltered))
+
+    rls_counts, failed = reconcile_rls(lf, state, revoke_all=revoke_all, before_unfiltered=before_unfiltered)
+    # A filter that failed withholds its mapping's grants (revoking any that exist); a filter that
+    # was replaced successfully gets its grants back below
+    want = wanted(failed)
+    revoke(present - want)
+    for key in sorted(want - present, key=repr):
         resource_key, permissions, condition = key
         # Never grantable (FR-008)
         lf.grant_permissions(Principal=principal, Resource=_grant_resource(resource_key),
                              Permissions=list(permissions), Condition={"Expression": condition})
-        granted += 1
-    counts = reconcile_rls(lf, state, revoke_all=revoke_all)
-    return {"granted": granted, "revoked": revoked, "tables": len(tables), **counts}
+        present.add(key)
+        counts["granted"] += 1
+    result = {**counts, "tables": len(tables), **rls_counts}
+    if failed:
+        raise RowFilterError(f"row filters not in place for mappings {sorted(failed)}; their grants are withheld: {result}")
+    return result
 
 
 # ----

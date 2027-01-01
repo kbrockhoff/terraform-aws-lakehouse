@@ -315,6 +315,9 @@ Only `eligible_principals` (IAM role or user ARNs, no wildcards) gain anything f
   `lakehouse:abac-eligible:<tenant> = true`. Lake Formation conditions cannot name the caller's ARN, so
   operators tag each eligible role with it (the `abac_eligibility_tags` output gives the key). The
   `abac_eligible_check` warns at plan when an eligible role lacks the tag or the trust statements.
+  The tag is per tenant, not per mapping: a principal eligible for one native mapping satisfies every
+  native mapping of the tenant whose session tags it carries. Its trust statements therefore protect
+  the keys of all the tenant's native mappings.
 - **`attribute_role`**: the attribute role's trust names the eligible principals and requires the mapped
   tag value.
 
@@ -335,8 +338,11 @@ filter applies to every table the mapping reaches in its zones:
 
 - a session without the referenced tag reads no rows;
 - a table without the filter's column is denied outright;
-- Lake Formation unions row filters per principal, so the plan fails when an eligible principal is also a
-  static or row-filtered reader, or is eligible in another mapping with a different filter in overlapping zones.
+- the filter binds every native-eligible principal of the tenant, because eligibility is per tenant;
+- Lake Formation unions row filters per principal, so the plan fails when a native mapping shares a zone with a
+  row-filtered mapping but has a different filter, or when a static reader is a native eligible principal;
+- the reconciler makes a filtered mapping's grants only after its filter is attached, and withholds them
+  while it is not.
 
 Row filters need the AWS CLI where the tenant is applied; see
 [S3 Tables Catalog](#s3-tables-catalog) for the requirement.
@@ -577,7 +583,9 @@ metadata is protected by the table bucket keys.
     key permissions. Its trust uses `aws:SourceAccount` only; Glue supplies no source ARN, and adding one breaks
     every catalog call.
   - `per_caller`: every caller needs `kms:Decrypt` and `kms:GenerateDataKey` on the key, and appears in key-use
-    audit records. Add callers with `catalog_encryption.additional_key_user_arns`.
+    audit records. Add callers with `catalog_encryption.additional_key_user_arns`. Platform tenants' native
+    `eligible_principals` are added automatically, and their attribute roles through an `aws:PrincipalArn` pattern
+    (`<prefix>-<tenant>-abac-*`). A standalone tenant's ABAC identities must be added by hand.
 
   Switching modes is one apply and replaces no Lake Formation grant.
 - **Latency**: each lookup of an object written under encryption pays a KMS decrypt, about +52 ms in service-role

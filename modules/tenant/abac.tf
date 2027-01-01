@@ -231,16 +231,40 @@ resource "terraform_data" "abac_reconciler_rls" {
 # ----
 
 locals {
-  # Per distinct eligible principal: the mapped, required, and row-filter keys of the mappings it is
-  # eligible for, and the union of those mappings' trusted tag sources
-  abac_eligible_guidance = {
-    for p in distinct(flatten([for m in values(local.abac_mappings) : m.eligible_principals])) : p => {
-      mappings = sort([for k, m in local.abac_mappings : k if contains(m.eligible_principals, p)])
-      tag_keys = sort(distinct(flatten([
-        for m in values(local.abac_mappings) : concat([m.session_tag_key], keys(m.require_session_tags), m.row_filter_keys)
-        if contains(m.eligible_principals, p)
+  # Session tag keys each mapping reads: mapped, required, and row-filter keys
+  abac_mapping_keys = {
+    for k, m in local.abac_mappings : k => distinct(concat([m.session_tag_key], keys(m.require_session_tags), m.row_filter_keys))
+  }
+  # Native eligibility is tenant-wide (FR-007): a principal carrying the tenant's eligibility tag
+  # satisfies every native mapping's grants, so its sessions must not set any native mapping's keys
+  abac_native_principals = distinct(flatten([for m in values(local.abac_mappings) : m.eligible_principals if m.method == "native_grant"]))
+  abac_guarded_mappings = {
+    for p in distinct(flatten([for m in values(local.abac_mappings) : m.eligible_principals])) : p => sort([
+      for k, m in local.abac_mappings : k
+      if contains(m.eligible_principals, p) || (m.method == "native_grant" && contains(local.abac_native_principals, p))
+    ])
+  }
+  # Each key keeps the sources its own mappings declare, so a source trusted for one key cannot set
+  # another (keys are grouped by identical source sets, one allow and one deny statement per group)
+  abac_key_sources = {
+    for p, ks in local.abac_guarded_mappings : p => {
+      for key in distinct(flatten([for k in ks : local.abac_mapping_keys[k]])) : key => sort(distinct(flatten([
+        for k in ks : local.abac_mappings[k].trusted_tag_sources if contains(local.abac_mapping_keys[k], key)
       ])))
-      sources = sort(distinct(flatten([for m in values(local.abac_mappings) : m.trusted_tag_sources if contains(m.eligible_principals, p)])))
+    }
+  }
+  abac_eligible_guidance = {
+    for p, ks in local.abac_guarded_mappings : p => {
+      # Mappings that name the principal (check messages, eligibility tag)
+      mappings = sort([for k in ks : k if contains(local.abac_mappings[k].eligible_principals, p)])
+      tag_keys = sort(keys(local.abac_key_sources[p]))
+      sources  = sort(distinct(flatten(values(local.abac_key_sources[p]))))
+      groups = [
+        for sig, keys in { for key, srcs in local.abac_key_sources[p] : join(" ", srcs) => key... } : {
+          tag_keys = sort(keys)
+          sources  = local.abac_key_sources[p][keys[0]]
+        }
+      ]
     }
   }
   abac_eligibility_tag = { key = "lakehouse:abac-eligible:${var.name}", value = "true" }
@@ -251,19 +275,20 @@ locals {
 data "aws_iam_policy_document" "eligible_trust_guidance" {
   for_each = local.abac_eligible_guidance
 
-  # Only declared sources may tag sessions with the tenant's mapped keys
+  # Only declared sources may tag sessions with each key; one statement per group of keys that
+  # share their sources (suffixed 1, 2, ... when there is more than one group)
   dynamic "statement" {
-    for_each = length(each.value.sources) > 0 ? [1] : []
+    for_each = [for g in each.value.groups : g if length(g.sources) > 0]
 
     content {
-      sid     = "AllowTagSessionFromTrustedSources"
+      sid     = length([for g in each.value.groups : g if length(g.sources) > 0]) == 1 ? "AllowTagSessionFromTrustedSources" : "AllowTagSessionFromTrustedSources${statement.key + 1}"
       effect  = "Allow"
       actions = ["sts:TagSession"]
 
       dynamic "principals" {
         for_each = { for kind, arns in {
-          Federated = [for s in each.value.sources : s if can(regex(":(saml|oidc)-provider/", s))]
-          AWS       = [for s in each.value.sources : s if can(regex(":role/", s))]
+          Federated = [for s in statement.value.sources : s if can(regex(":(saml|oidc)-provider/", s))]
+          AWS       = [for s in statement.value.sources : s if can(regex(":role/", s))]
         } : kind => arns if length(arns) > 0 }
 
         content {
@@ -275,46 +300,50 @@ data "aws_iam_policy_document" "eligible_trust_guidance" {
       condition {
         test     = "ForAnyValue:StringEquals"
         variable = "aws:TagKeys"
-        values   = each.value.tag_keys
+        values   = statement.value.tag_keys
       }
     }
   }
 
   # IfExists: a federated call has no aws:PrincipalArn and a role call no aws:FederatedProvider,
   # so each condition only tests the kind of caller it names
-  statement {
-    sid     = "DenyMappedTagsFromOthers"
-    effect  = "Deny"
-    actions = ["sts:TagSession"]
+  dynamic "statement" {
+    for_each = each.value.groups
 
-    principals {
-      type        = "AWS"
-      identifiers = ["*"]
-    }
+    content {
+      sid     = length(each.value.groups) == 1 ? "DenyMappedTagsFromOthers" : "DenyMappedTagsFromOthers${statement.key + 1}"
+      effect  = "Deny"
+      actions = ["sts:TagSession"]
 
-    condition {
-      test     = "ForAnyValue:StringEquals"
-      variable = "aws:TagKeys"
-      values   = each.value.tag_keys
-    }
-
-    dynamic "condition" {
-      for_each = length([for s in each.value.sources : s if can(regex(":role/", s))]) > 0 ? [1] : []
-
-      content {
-        test     = "ArnNotEqualsIfExists"
-        variable = "aws:PrincipalArn"
-        values   = [for s in each.value.sources : s if can(regex(":role/", s))]
+      principals {
+        type        = "AWS"
+        identifiers = ["*"]
       }
-    }
 
-    dynamic "condition" {
-      for_each = length([for s in each.value.sources : s if can(regex(":(saml|oidc)-provider/", s))]) > 0 ? [1] : []
+      condition {
+        test     = "ForAnyValue:StringEquals"
+        variable = "aws:TagKeys"
+        values   = statement.value.tag_keys
+      }
 
-      content {
-        test     = "StringNotEqualsIfExists"
-        variable = "aws:FederatedProvider"
-        values   = [for s in each.value.sources : s if can(regex(":(saml|oidc)-provider/", s))]
+      dynamic "condition" {
+        for_each = length([for s in statement.value.sources : s if can(regex(":role/", s))]) > 0 ? [1] : []
+
+        content {
+          test     = "ArnNotEqualsIfExists"
+          variable = "aws:PrincipalArn"
+          values   = [for s in statement.value.sources : s if can(regex(":role/", s))]
+        }
+      }
+
+      dynamic "condition" {
+        for_each = length([for s in statement.value.sources : s if can(regex(":(saml|oidc)-provider/", s))]) > 0 ? [1] : []
+
+        content {
+          test     = "StringNotEqualsIfExists"
+          variable = "aws:FederatedProvider"
+          values   = [for s in statement.value.sources : s if can(regex(":(saml|oidc)-provider/", s))]
+        }
       }
     }
   }

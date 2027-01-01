@@ -182,6 +182,12 @@ variable "key_user_arns" {
   default     = []
 }
 
+variable "key_user_arn_patterns" {
+  description = "aws:PrincipalArn patterns granted catalog key use in per_caller mode: roles created after the key, such as ABAC attribute roles, which a key policy cannot name before they exist."
+  type        = list(string)
+  default     = []
+}
+
 variable "storage_key_arns" {
   description = "Keys that encrypt table storage or query results. A supplied catalog key must not be one of them."
   type        = list(string)

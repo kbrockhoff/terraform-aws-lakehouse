@@ -314,7 +314,11 @@ Gaps:
 
   The permission service combines row filters by union. A mapping with a row filter MUST fail at
   plan time when one of its eligible principals is also a static reader, a row-filtered reader, or
-  an eligible principal of another mapping with a different row filter in overlapping zones. Tag
+  an eligible principal of another mapping with a different row filter in overlapping zones
+  (amended 2027-01-01, PR #15 review: because native eligibility is per tenant (FR-007), a native
+  row filter binds every native-eligible principal of the tenant, and the plan also fails when any
+  native mapping sharing a zone has a different row filter, or a static reader is native-eligible;
+  the reconciler grants a filtered mapping's access only once its filter is attached). Tag
   keys a row filter references are protected like mapped tags (FR-012). Row filters MUST NOT be
   offered for the attribute-scoped identity method, whose sessions need not carry the referenced
   tags.

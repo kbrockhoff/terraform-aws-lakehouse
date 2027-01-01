@@ -441,6 +441,63 @@ class RowFilterTests(unittest.TestCase):
         self.assertEqual(list(lf.rls), ["p-finance-abac-x"])
         self.assertEqual(lf.attachments, [])
 
+    # Review findings on PR #15: eligibility is tenant-wide, and no grant may exist without its filter
+
+    def readable(self):
+        return world({"orders": ([tag(SENS, "internal")], {})})
+
+    def test_attaches_to_every_native_eligible_principal(self):
+        s = self.state()
+        s["mappings"]["other"] = {**copy.deepcopy(base_state()["mappings"]["dept"]), "session_tag_key": "Team",
+                                  "zones": ["raw"], "eligible_principals": [f"arn:aws:iam::{ACCT}:role/dpo"]}
+        lf, glue = world({}, {})
+        self.run_once(lf, glue, s)
+        attached = sorted(a["Principal"]["DataLakePrincipalIdentifier"] for a in lf.attachments)
+        self.assertEqual(attached, sorted(f"arn:aws:iam::{ACCT}:role/{n}" for n in ("analyst", "bi", "dpo")),
+                         "a principal eligible through another native mapping satisfies this mapping's grants too")
+
+    def test_filter_in_place_before_grants(self):
+        lf, glue = self.readable()
+        self.run_once(lf, glue, self.state())
+        names = [c[0] for c in lf.mutating_calls()]
+        self.assertLess(max(i for i, n in enumerate(names) if n == "attach_rls_policy"),
+                        min(i for i, n in enumerate(names) if n == "grant_permissions"))
+
+    def test_rls_failure_withholds_and_revokes_filtered_grants(self):
+        lf, glue = self.readable()
+        self.run_once(lf, glue, self.state())
+        self.assertTrue(owned(lf))
+        # Someone detaches the filter, and re-attaching fails
+        lf.attachments = []
+
+        def fail(**kw):
+            raise RuntimeError("AccessDenied")
+        lf.attach_rls_policy = fail
+        with self.assertRaises(r.RowFilterError):
+            self.run_once(lf, glue, self.state())
+        self.assertEqual(owned(lf), [], "grants of a mapping whose filter is not attached are revoked")
+
+    def test_rls_failure_keeps_unfiltered_mappings(self):
+        s = self.state()
+        s["mappings"]["plain"] = {**copy.deepcopy(base_state()["mappings"]["dept"]), "session_tag_key": "Team"}
+        lf, glue = self.readable()
+        lf.create_rls_policy = lambda **kw: (_ for _ in ()).throw(RuntimeError("AccessDenied"))
+        with self.assertRaises(r.RowFilterError):
+            self.run_once(lf, glue, s)
+        conditions = [g["Condition"]["Expression"] for g in owned(lf)]
+        self.assertTrue(conditions and all("Team" in c for c in conditions), conditions)
+
+    def test_column_change_revokes_before_detach_and_regrants(self):
+        lf, glue = self.readable()
+        self.run_once(lf, glue, self.state())
+        before = sorted(map(repr, owned(lf)))
+        lf.calls.clear()
+        self.run_once(lf, glue, self.state(columns={"emp": "string"}))
+        names = [c[0] for c in lf.mutating_calls()]
+        self.assertLess(names.index("revoke_permissions"), names.index("detach_rls_policy"))
+        self.assertLess(max(i for i, n in enumerate(names) if n == "attach_rls_policy"), names.index("grant_permissions"))
+        self.assertEqual(sorted(map(repr, owned(lf))), before)
+
 
 if __name__ == "__main__":
     unittest.main()

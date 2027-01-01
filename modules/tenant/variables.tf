@@ -512,6 +512,28 @@ variable "tenant" {
     error_message = "Tenant ${var.name}: a row-filtered reader's principal is also an attribute mapping eligible principal, which would bypass the filter: ${join(", ", setintersection(toset([for f in values(var.tenant.row_filters) : try(var.tenant.readers[f.reader].principal_arn, "")]), toset(flatten([for m in values(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {}))) : m.eligible_principals]))))}."
   }
 
+  # FR-020 with FR-007: native eligibility is tenant-wide (one eligibility tag per tenant), so any
+  # native-eligible principal satisfies every native mapping's grants, and the reconciler attaches
+  # each row filter to all of them. Native mappings sharing a zone must therefore share the filter,
+  # and no static reader may be native-eligible.
+  validation {
+    condition = alltrue(flatten([
+      for k1, m1 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : [
+        for k2, m2 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : (
+          k1 == k2 || m2.method != "native_grant" || m1.row_filter == m2.row_filter ||
+          length(setintersection(coalesce(m1.zones, coalesce(var.tenant.zones, keys(var.platform.zones))), coalesce(m2.zones, coalesce(var.tenant.zones, keys(var.platform.zones))))) == 0
+        )
+      ] if m1.row_filter != null && m1.method == "native_grant"
+      ])) && (
+      alltrue([for m in values(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {}))) : m.row_filter == null]) ||
+      length(setintersection(
+        toset([for r in values(var.tenant.readers) : r.principal_arn]),
+        toset(flatten([for m in values(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {}))) : m.eligible_principals if m.method == "native_grant"]))
+      )) == 0
+    )
+    error_message = "Tenant ${var.name}: native eligibility is tenant-wide, so every native_grant mapping sharing a zone with a row-filtered mapping needs the same row_filter, and no static reader may be a native_grant eligible principal while the tenant has a row filter (FR-007, FR-020). Row-filtered mappings: ${join(", ", sort([for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if m.row_filter != null]))}."
+  }
+
   # FR-020 union rule: grants are unioned per principal, so a row-filter mapping's eligible
   # principal may not be a static reader, or eligible in another mapping with a different filter in
   # overlapping zones

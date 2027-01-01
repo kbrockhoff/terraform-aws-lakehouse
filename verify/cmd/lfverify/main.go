@@ -924,6 +924,15 @@ func cmdAbacTeardownCheck(ctx context.Context, f *flags) error {
 	if err != nil {
 		return err
 	}
+	// ListPermissions reads only the current account and Region: elsewhere it would find no run
+	// catalogs and report a clean teardown
+	dir, err := f.outDir()
+	if err != nil {
+		return err
+	}
+	if err := preflight.CheckTarget(filepath.Join(dir, "target.json"), e.target()); err != nil {
+		return err
+	}
 	left, err := preflight.AbacLeftovers(ctx, ops.NewClients(e.cfg).LF, man)
 	if err != nil {
 		return err

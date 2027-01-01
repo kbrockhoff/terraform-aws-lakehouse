@@ -560,3 +560,78 @@ func standaloneContract(t *testing.T) map[string]interface{} {
 	require.NoError(t, json.Unmarshal(raw, &tfvars))
 	return tfvars["platform_contract"].(map[string]interface{})
 }
+
+// TestAbacRoleNamesUniqueAfterNormalization: label values that normalize to the same name part
+// (a_b and a-b) still get distinct attribute role names, through the entry-key hash.
+func TestAbacRoleNamesUniqueAfterNormalization(t *testing.T) {
+	t.Parallel()
+	m := deptDomainMapping()
+	m["values"] = map[string]interface{}{"Underscore": []string{"fin_ops"}, "Hyphen": []string{"fin-ops"}}
+	plan := planCompleteWith(t, map[string]interface{}{"department_domain": m}, false, map[string]interface{}{
+		"governance_config": map[string]interface{}{
+			"sensitivity_values":             []string{"public", "internal", "confidential", "restricted"},
+			"regulation_values":              []string{"gdpr", "hipaa", "pci_dss"},
+			"domain_values":                  []string{"general", "sales", "finance", "health", "operations", "fin_ops", "fin-ops"},
+			"read_only_admin_principal_arns": []string{"arn:aws:iam::123456789012:role/lakehouse-auditor"},
+		},
+	})
+	roles := withPrefix(managedChanges(plan), salesPrefix+"aws_iam_role.abac[")
+	require.Len(t, roles, 2)
+	names := map[string]bool{}
+	for _, rc := range roles {
+		names[fmt.Sprint(after(rc)["name"])] = true
+	}
+	assert.Len(t, names, 2, "role names must differ: %v", names)
+}
+
+// TestAbacTrustGuidanceTenantWideAndPerKeySources checks the PR #15 review fixes to the trust
+// guidance: a native-eligible principal protects every native mapping's keys (eligibility is per
+// tenant), and each key keeps its own trusted sources.
+func TestAbacTrustGuidanceTenantWideAndPerKeySources(t *testing.T) {
+	t.Parallel()
+	dept := deptDomainMapping()
+	dept["method"] = "native_grant"
+	team := deptDomainMapping()
+	team["method"] = "native_grant"
+	team["session_tag_key"] = "Team"
+	team["eligible_principals"] = []string{"arn:aws:iam::ACCOUNT_ID:role/sales-bi"}
+	team["trusted_tag_sources"] = []string{"arn:aws:iam::ACCOUNT_ID:saml-provider/other-idp"}
+	plan := planCompleteWith(t, map[string]interface{}{"department_domain": dept, "team_domain": team}, false, nil)
+
+	byTenant, _ := outputAfter(plan, "abac_trust_statements").(map[string]interface{})
+	sales, _ := byTenant["sales"].(map[string]interface{})
+	var doc string
+	for arn, v := range sales {
+		if strings.HasSuffix(arn, ":role/sales-analyst") {
+			doc, _ = v.(string)
+		}
+	}
+	require.NotEmpty(t, doc, "guidance for sales-analyst: %v", sales)
+	var stmts []map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(doc), &stmts))
+
+	keysBySid := map[string]string{}
+	for _, s := range stmts {
+		keysBySid[fmt.Sprint(s["Sid"])] = fmt.Sprint(s["Condition"]) + " " + fmt.Sprint(s["Principal"])
+	}
+	// Two source sets, so two allow and two deny statements, each naming only its own keys and source
+	require.Contains(t, keysBySid, "AllowTagSessionFromTrustedSources1")
+	require.Contains(t, keysBySid, "AllowTagSessionFromTrustedSources2")
+	require.Contains(t, keysBySid, "DenyMappedTagsFromOthers2")
+	for sid, body := range keysBySid {
+		if !strings.HasPrefix(sid, "Allow") {
+			continue
+		}
+		switch {
+		case strings.Contains(body, "Team"):
+			assert.Contains(t, body, "other-idp", sid)
+			assert.NotContains(t, body, "corporate-idp", sid)
+			assert.NotContains(t, body, "Department", sid)
+		case strings.Contains(body, "Department"):
+			assert.Contains(t, body, "corporate-idp", sid)
+			assert.NotContains(t, body, "other-idp", sid)
+		default:
+			t.Errorf("%s names neither key: %s", sid, body)
+		}
+	}
+}

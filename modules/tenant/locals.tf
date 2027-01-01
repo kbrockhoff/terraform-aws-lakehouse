@@ -268,12 +268,16 @@ locals {
     }
   }
 
-  # Role names fit IAM's 64 characters: names over 55 are cut and get a hash of the entry key
+  # Role names fit IAM's 64 characters: names over 55 are cut, and names whose label value changed
+  # in normalization (a_b and a-b both become a-b) get a hash of the entry key, so they stay unique
+  abac_role_base = {
+    for key, e in local.abac_role_entries : key => "${local.name_prefix}-${var.name}-abac-${e.mapping}-${replace(lower(e.label_value), "/[^a-z0-9-]/", "-")}"
+  }
   abac_role_name = {
     for key, e in local.abac_role_entries : key => (
-      length("${local.name_prefix}-${var.name}-abac-${e.mapping}-${replace(lower(e.label_value), "/[^a-z0-9-]/", "-")}") > 55
-      ? "${substr("${local.name_prefix}-${var.name}-abac-${e.mapping}-${replace(lower(e.label_value), "/[^a-z0-9-]/", "-")}", 0, 55)}-${substr(md5(key), 0, 8)}"
-      : "${local.name_prefix}-${var.name}-abac-${e.mapping}-${replace(lower(e.label_value), "/[^a-z0-9-]/", "-")}"
+      length(local.abac_role_base[key]) > 55 || replace(lower(e.label_value), "/[^a-z0-9-]/", "-") != e.label_value
+      ? "${substr(local.abac_role_base[key], 0, min(55, length(local.abac_role_base[key])))}-${substr(md5(key), 0, 8)}"
+      : local.abac_role_base[key]
     )
   }
 }

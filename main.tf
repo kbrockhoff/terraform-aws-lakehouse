@@ -35,7 +35,8 @@ module "account_settings" {
   kms_key_deletion_window_days = local.effective_config.kms_key_deletion_window_days
   key_administrator_arns       = local.key_administrator_arns
 
-  key_user_arns = local.tenant_persona_arns
+  key_user_arns         = local.tenant_persona_arns
+  key_user_arn_patterns = local.abac_attribute_role_patterns
   # Tenant keys are created inside the tenant modules after this call; the catalog_kms_key_arn output checks them
   storage_key_arns = compact([local.kms_key_arn])
 }

@@ -246,7 +246,10 @@ func (r *Runner) auditLookup(ctx context.Context, pc *ops.Clients, cfg aws.Confi
 	if err != nil {
 		return errorResult(err)
 	}
-	start := time.Now().Add(-time.Minute)
+	// CloudTrail lookups start a minute early to absorb clock skew; latency and the deadline are
+	// measured from the real start
+	start := time.Now()
+	lookupFrom := start.Add(-time.Minute)
 	read := pc.CountRows(ctx, t, classify.Exists{Resource: t.Exists})
 	if read.Outcome != classify.Allowed {
 		return read
@@ -266,13 +269,13 @@ func (r *Runner) auditLookup(ctx context.Context, pc *ops.Clients, cfg aws.Confi
 	var tagErr string
 	for {
 		if !gotRead {
-			gotRead, err = r.readRecorded(ctx, creds.AccessKeyID, start)
+			gotRead, err = r.readRecorded(ctx, creds.AccessKeyID, lookupFrom)
 			if err != nil {
 				return errorResult(err)
 			}
 		}
 		if !gotAssume {
-			gotAssume, tagErr, err = r.assumeRecorded(ctx, creds.AccessKeyID, tags, start)
+			gotAssume, tagErr, err = r.assumeRecorded(ctx, creds.AccessKeyID, tags, lookupFrom)
 			if err != nil {
 				return errorResult(err)
 			}

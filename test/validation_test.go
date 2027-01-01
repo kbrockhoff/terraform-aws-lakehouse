@@ -293,6 +293,13 @@ func TestAbacInvalidMappingsFailPlan(t *testing.T) {
 		{"quoted row-filter attribute", "complete", financeMappings(map[string]interface{}{"m": abacBase(map[string]interface{}{
 			"row_filter": map[string]interface{}{"expression": "employee_id = '${context.iam.EmployeeId}'", "columns": map[string]interface{}{"employee_id": "string"}}})}),
 			[]string{"Tenant finance:", "without quotes", "Offending: m"}},
+		// PR #15 review: a principal eligible only for an unfiltered native mapping still satisfies
+		// the filtered mapping's grants, because the eligibility tag is per tenant
+		{"row filter with an unfiltered native mapping in the same zone", "complete", financeMappings(map[string]interface{}{
+			"rows": abacBase(map[string]interface{}{
+				"row_filter": map[string]interface{}{"expression": "employee_id = ${context.iam.EmployeeId}", "columns": map[string]interface{}{"employee_id": "string"}}}),
+			"plain": abacBase(map[string]interface{}{"session_tag_key": "Team", "eligible_principals": []string{"arn:aws:iam::ACCOUNT_ID:role/finance-bi"}}),
+		}), []string{"Tenant finance:", "native eligibility is tenant-wide", "Row-filtered mappings: rows"}},
 		{"16 too many mappings", "complete", financeMappings(tooMany),
 			[]string{"Tenant finance:", "at most 20 attribute mappings per tenant", "found 21 mappings"}},
 		// T066, T067: generated input

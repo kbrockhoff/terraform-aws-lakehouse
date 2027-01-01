@@ -30,5 +30,9 @@ module "tenant" {
 The pipeline role must be a Lake Formation data-lake admin (`verify_deployer_admin = true`
 checks this at plan time) and should use the `scope = "tenant"` deployer policy.
 
+Attribute mappings with `method = "native_grant"` need the trust controls in the root README's
+[Trusted Session Tag Prerequisites](../../README.md#trusted-session-tag-prerequisites), including the
+required SCP denying `sts:TagSession` with `lakehouse:*` keys.
+
 <!-- BEGIN_TF_DOCS -->
 <!-- END_TF_DOCS -->
