@@ -48,9 +48,10 @@ jobs:
         path: ~/.tflint.d/plugins
         key: tflint-${{ runner.os }}-${{ hashFiles('.tflint.hcl') }}
 
-    # make lint runs bandit on the ABAC reconciler through uvx, pinned in the Makefile
+    # make lint runs bandit on the ABAC reconciler through uvx, pinned in the Makefile. setup-uv
+    # publishes no major-version tag, so the release is pinned in full.
     - name: Setup uv
-      uses: astral-sh/setup-uv@v10
+      uses: astral-sh/setup-uv@v10.4.2
 
     - name: Setup Checkov
       run: |
