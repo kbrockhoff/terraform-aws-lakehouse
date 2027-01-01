@@ -84,6 +84,24 @@ func TestRetryable(t *testing.T) {
 	}
 }
 
+// TestTransient: throttling and engine faults retry; access errors and other outcomes do not (T055)
+func TestTransient(t *testing.T) {
+	for _, tc := range []struct {
+		res  ops.Result
+		want bool
+	}{
+		{ops.Result{Outcome: classify.Error, Evidence: classify.Evidence{Code: "FederationSourceException", Message: "Too Many Requests (Service: S3Tables, Status Code: 429)"}}, true},
+		{ops.Result{Outcome: classify.Error, Evidence: classify.Evidence{Message: "HIVE_METASTORE_ERROR: Too Many Requests (Service: S3Tables, Status Code: 429)"}}, true},
+		{ops.Result{Outcome: classify.Error, Evidence: classify.Evidence{Message: "[ErrorCode: INTERNAL_ERROR_QUERY_ENGINE] Amazon Athena experienced an internal error"}}, true},
+		{ops.Result{Outcome: classify.Error, Evidence: classify.Evidence{Code: "INVALID_CAST_ARGUMENT"}}, false},
+		{ops.Result{Outcome: classify.Denied, Evidence: classify.Evidence{Message: "Too Many Requests"}}, false},
+	} {
+		if got := Transient(tc.res); got != tc.want {
+			t.Errorf("Transient(%+v) = %v, want %v", tc.res.Evidence, got, tc.want)
+		}
+	}
+}
+
 func TestRowKey(t *testing.T) {
 	a, b := rowKey("abc123", "writer_multi/label/x"), rowKey("abc123", "writer_multi/named/x")
 	if a == b || a < 900000 || a >= 990000 || rowKey("abc123", "writer_multi/label/x") != a {

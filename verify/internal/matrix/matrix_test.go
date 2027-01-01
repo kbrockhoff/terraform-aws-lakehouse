@@ -22,9 +22,14 @@ func TestLoadFullDefaultsAndExpand(t *testing.T) {
 	for _, i := range inst {
 		ids = append(ids, i.ID)
 	}
-	want := "rs-select-orders/label,rs-select-orders/named,rs-select-gamma/label,rs-select-gamma/named,rs-relabel"
+	want := "rs-select-orders/label,rs-select-orders/named,rs-select-gamma/label,rs-select-gamma/named,rs-relabel,abac-ar-finance,abac-ar-self-tag"
 	if got := strings.Join(ids, ","); got != want {
 		t.Errorf("expand: got %s, want %s", got, want)
+	}
+	ar := m.Personas[len(m.Personas)-1]
+	if ar.Via != "abac_idp" || ar.Cases[0].SessionTags["Department"] != "Finance" || ar.Cases[0].AttributeRole != "dept_ar/finance" ||
+		ar.Cases[1].Assume == nil || ar.Cases[1].Assume.Tags["Department"] != "Finance" {
+		t.Errorf("ABAC fields not decoded: %+v", ar)
 	}
 }
 
@@ -74,6 +79,23 @@ func TestInvalid(t *testing.T) {
 		{"probe IAM_ALLOWED_PRINCIPALS check without a database", "mode: probe\npersonas:\n  - key: a\n    role_arn: arn:aws:iam::1:role/a\n    cases:\n      - {id: x, op: no_iam_allowed_principals, expect: match}\n", "probe resources need catalog_id and database"},
 		{"unknown requirement", "mode: full\npersonas:\n  - key: a\n    requires: partner\n    cases: []\n", "requires must be \"consumer\""},
 		{"requires in probe mode", "mode: probe\npersonas:\n  - key: a\n    role_arn: arn:aws:iam::1:role/a\n    requires: consumer\n    cases: []\n", "requires must be \"consumer\""},
+		// Spec 004 ABAC cases (T053)
+		{"session tags without a tag source", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, style: label, session_tags: {Department: Finance}, op: count, resource: {tenant: alpha, table: t}, expect: denied}\n", "session_tags need a persona with via"},
+		{"ABAC case on both styles", "mode: full\npersonas:\n  - key: a\n    via: idp\n    cases:\n      - {id: x, session_tags: {Department: Finance}, op: count, resource: {tenant: alpha, table: t}, expect: denied}\n", "style: label"},
+		{"persona via in probe mode", "mode: probe\npersonas:\n  - key: a\n    role_arn: arn:aws:iam::1:role/a\n    via: idp\n    cases: []\n", "via must name another persona key"},
+		{"via naming itself", "mode: full\npersonas:\n  - key: a\n    via: a\n    cases: []\n", "via must name another persona key"},
+		{"bad attribute role", "mode: full\npersonas:\n  - key: a\n    via: idp\n    cases:\n      - {id: x, style: label, attribute_role: finance, op: count, resource: {tenant: alpha, table: t}, expect: denied}\n", "attribute_role must be <mapping>/<label value>"},
+		{"assume without role", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, style: label, op: assume_attribute_role, assume: {tags: {A: b}}, expect: denied}\n", "assume.role is required"},
+		{"assume missing", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, style: label, op: assume_attribute_role, expect: denied}\n", "assume is required by"},
+		{"assume expects absent", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, style: label, op: assume_attribute_role, assume: {role: r}, expect: absent}\n", "expects allowed or denied"},
+		{"assume on another op", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, op: count, resource: {tenant: alpha, table: t}, assume: {role: r}, expect: denied}\n", "assume and compare belong to ABAC ops"},
+		{"rederive without relabel", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, style: label, phase: scenario, op: invoke_reconciler_wait, resource: {tenant: alpha, table: t}, expect: match}\n", "relabel from and to"},
+		{"rederive in the static phase", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, style: label, op: invoke_reconciler_wait, resource: {tenant: alpha, table: t}, relabel: {from: a, to: b}, expect: match}\n", "runs in phase scenario"},
+		{"rederive expecting allowed", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, style: label, phase: scenario, op: invoke_reconciler_wait, resource: {tenant: alpha, table: t}, relabel: {from: a, to: b}, expect: allowed}\n", "expect match is for check ops"},
+		{"equivalence without roles", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, style: label, op: abac_equivalence, resource: {tenant: alpha}, compare: {persona: b}, expect: match}\n", "needs compare.persona and compare.attribute_roles"},
+		{"latency without a bound", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, style: label, op: abac_latency, resource: {tenant: alpha, table: t}, compare: {persona: b}, expect: match}\n", "compare.max_delta_ms"},
+		{"within_seconds too long", "mode: full\npersonas:\n  - key: a\n    cases:\n      - {id: x, op: count, resource: {tenant: alpha, table: t}, expect: allowed, within_seconds: 3600}\n", "within_seconds must be 0 to 900"},
+		{"ABAC op in probe mode", "mode: probe\npersonas:\n  - key: a\n    role_arn: arn:aws:iam::1:role/a\n    cases:\n      - {id: x, style: label, op: audit_lookup, resource: {catalog_id: c, database: d, table: t}, expect: match}\n", "ABAC cases run in full mode"},
 		{"probe storage_write", "mode: probe\npersonas:\n  - key: a\n    role_arn: arn:aws:iam::1:role/a\n    cases:\n      - {id: x, op: storage_write, resource: {catalog_id: c, database: d, table: t}, expect: denied}\n", "probe mode never attempts storage_write"},
 	}
 	for _, c := range cases {

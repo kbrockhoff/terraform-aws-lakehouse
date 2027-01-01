@@ -58,3 +58,7 @@ verify/fixture/.terraform*
 
 # Shared Terraform provider cache for tests (make test-providers)
 test/.plugin-cache/
+
+# Python bytecode (ABAC reconciler tests)
+__pycache__/
+*.py[cod]

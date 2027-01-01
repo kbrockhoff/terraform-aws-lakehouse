@@ -107,3 +107,70 @@ func TestProbeSessionPolicyIsReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestAssumeWithTags: the tag source's session assumes the persona with the case's tags, in key
+// order, and the session is cached per key (spec 004 T050)
+func TestAssumeWithTags(t *testing.T) {
+	base := &fakeSTS{exp: time.Now().Add(time.Hour)}
+	chained := &fakeSTS{exp: time.Now().Add(time.Hour)}
+	a := &Assumer{STS: base, RunID: "abc123", NewSTS: func(aws.Config) STSAPI { return chained }}
+	ctx := context.Background()
+	via, err := a.Config(ctx, "abac_idp", "arn:aws:iam::1:role/idp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tags := map[string]string{"Employment": "Employee", "Department": "Finance"}
+	key := "abac_ng#" + TagsKey(tags)
+	if key != "abac_ng#Department=Finance,Employment=Employee" {
+		t.Errorf("tags key: %s", key)
+	}
+	for range 2 {
+		if _, err := a.AssumeWithTags(ctx, key, via, "arn:aws:iam::1:role/ng", "abac_ng", tags); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(base.calls) != 1 || len(chained.calls) != 1 {
+		t.Fatalf("one assume each: base %d, chained %d", len(base.calls), len(chained.calls))
+	}
+	in := chained.calls[0]
+	if aws.ToString(in.RoleSessionName) != "lfverify-abc123-abac_ng" || aws.ToString(in.RoleArn) != "arn:aws:iam::1:role/ng" {
+		t.Errorf("assume input: %+v", in)
+	}
+	var got []string
+	for _, tg := range in.Tags {
+		got = append(got, aws.ToString(tg.Key)+"="+aws.ToString(tg.Value))
+	}
+	if strings.Join(got, ",") != "Department=Finance,Employment=Employee" {
+		t.Errorf("tags: %v", got)
+	}
+
+	if _, err := a.ChainToAttributeRole(ctx, key+"#dept_ar/finance", via, "arn:aws:iam::1:role/lakehouse/abac/x", "abac_ar"); err != nil {
+		t.Fatal(err)
+	}
+	if last := chained.calls[len(chained.calls)-1]; len(last.Tags) != 0 || aws.ToString(last.RoleArn) != "arn:aws:iam::1:role/lakehouse/abac/x" {
+		t.Errorf("a chained attribute-role session sets no tags of its own: %+v", last)
+	}
+}
+
+type denySTS struct{ in *sts.AssumeRoleInput }
+
+func (d *denySTS) AssumeRole(_ context.Context, in *sts.AssumeRoleInput, _ ...func(*sts.Options)) (*sts.AssumeRoleOutput, error) {
+	d.in = in
+	return nil, &types.PackedPolicyTooLargeException{Message: aws.String("stand-in error")}
+}
+
+// TestSelfTag: one uncached attempt that reports the error, carrying the tags it tried to set
+func TestSelfTag(t *testing.T) {
+	d := &denySTS{}
+	a := &Assumer{RunID: "abc123", NewSTS: func(aws.Config) STSAPI { return d }}
+	err := a.SelfTag(context.Background(), aws.Config{}, "arn:aws:iam::1:role/ng", "abac_ng", map[string]string{"Department": "Finance"})
+	if err == nil {
+		t.Fatal("the error must be returned")
+	}
+	if len(d.in.Tags) != 1 || aws.ToString(d.in.RoleSessionName) != "lfverify-abc123-abac_ng" {
+		t.Errorf("attempt: %+v", d.in)
+	}
+	if len(a.cache) != 0 {
+		t.Error("attempts are never cached")
+	}
+}

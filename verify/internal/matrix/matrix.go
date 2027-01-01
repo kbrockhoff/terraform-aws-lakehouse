@@ -99,7 +99,32 @@ const (
 	GrantColumnsWithWrite Op = "grant_columns_with_write"
 	GrantExcludePartition Op = "grant_exclude_partition"
 	CreateFilterMapColumn Op = "create_filter_map_column"
+
+	// ABAC operations (spec 004 FR-017), full mode and label style only. Sessions carry the case's
+	// session_tags, set by the persona's tag source (via).
+	//
+	// AssumeAttributeRole attempts sts:AssumeRole from the case's session into assume.role (an
+	// attribute role or a persona's role), setting assume.tags
+	AssumeAttributeRole Op = "assume_attribute_role"
+	// InvokeReconcilerWait creates a table labeled for the session, waits until it is readable,
+	// relabels it away, and waits until it is not, each within within_seconds (NFR Performance)
+	InvokeReconcilerWait Op = "invoke_reconciler_wait"
+	// AuditLookup reads the resource, then requires CloudTrail records of the read and of the
+	// session's tagged AssumeRole within within_seconds (SLO Audit completeness)
+	AuditLookup Op = "audit_lookup"
+	// AbacEquivalence compares the tables and columns the session sees with what compare.persona
+	// sees through compare.attribute_roles, given the same tags (expect: match)
+	AbacEquivalence Op = "abac_equivalence"
+	// AbacLatency compares the query planning time of the session with compare.persona's on the
+	// same table (expect: match, within compare.max_delta_ms)
+	AbacLatency Op = "abac_latency"
 )
+
+// AbacOps need the fixture's ABAC identities and run in full mode, label style only.
+var AbacOps = []Op{AssumeAttributeRole, InvokeReconcilerWait, AuditLookup, AbacEquivalence, AbacLatency}
+
+// matchOps measure something and pass when nothing is out of line (expect: match).
+var matchOps = []Op{InvokeReconcilerWait, AuditLookup, AbacEquivalence, AbacLatency}
 
 var readOps = []Op{
 	ListCatalogs, ListDatabases, GetDatabase, ListTables, GetTable, Select, SelectColumns, Count,
@@ -112,7 +137,7 @@ var CheckOps = []Op{AccountSettings, CatalogEncryption, CatalogResourcePolicy, S
 var writeOps = []Op{
 	Insert, Update, Delete, CreateTable, AlterTable, DropTable, Grant, Revoke, AddLFTags,
 	CreateLFTag, CreateFilter, PutSettings, GrantColumnsWithWrite, GrantExcludePartition,
-	CreateFilterMapColumn, StorageWrite,
+	CreateFilterMapColumn, StorageWrite, InvokeReconcilerWait,
 }
 
 // QueryOps run through the query engine and need a workgroup.
@@ -122,8 +147,15 @@ var QueryOps = []Op{Select, SelectColumns, Count, Insert, Update, Delete}
 func (o Op) IsWrite() bool { return slices.Contains(writeOps, o) }
 
 func (o Op) known() bool {
-	return slices.Contains(readOps, o) || slices.Contains(writeOps, o) || slices.Contains(CheckOps, o) || o == StorageRead
+	return slices.Contains(readOps, o) || slices.Contains(writeOps, o) || slices.Contains(CheckOps, o) || o == StorageRead ||
+		slices.Contains(AbacOps, o)
 }
+
+// isMatch reports whether op is evaluated with expect: match.
+func (o Op) isMatch() bool { return slices.Contains(CheckOps, o) || slices.Contains(matchOps, o) }
+
+// IsAbac reports whether op is one of the spec 004 ABAC operations.
+func (o Op) IsAbac() bool { return slices.Contains(AbacOps, o) }
 
 // Setup is a mutation the runner applies before one scenario case.
 type Setup string
@@ -217,14 +249,56 @@ type Case struct {
 	// made before Lake Formation was consulted.
 	DeniedBy DeniedBy `yaml:"denied_by,omitempty"`
 
+	// SessionTags are the session tags the persona's tag source (persona via) sets when it assumes
+	// the persona's role; a different set is a different session (spec 004)
+	SessionTags map[string]string `yaml:"session_tags,omitempty"`
+	// AttributeRole, "<mapping>/<label value>", chains the tagged session into that attribute role
+	// and runs the operation as it
+	AttributeRole string `yaml:"attribute_role,omitempty"`
+	// Assume is what assume_attribute_role attempts
+	Assume *Assume `yaml:"assume,omitempty"`
+	// Compare is the other side of abac_equivalence and abac_latency
+	Compare *Compare `yaml:"compare,omitempty"`
+	// Relabel names the domain values invoke_reconciler_wait labels its table with: From must
+	// reach the session, To must not
+	Relabel *Relabel `yaml:"relabel,omitempty"`
+	// WithinSeconds bounds how long the case waits for its expected outcome: the positive retry
+	// window, or the SLO of invoke_reconciler_wait and audit_lookup
+	WithinSeconds int `yaml:"within_seconds,omitempty"`
+
 	// Rule cites the documented permission rule the expectation encodes
 	Rule string `yaml:"rule,omitempty"`
 	Note string `yaml:"note,omitempty"`
 }
 
+// Assume is a role assumption attempt: Role is an attribute role ("<mapping>/<label value>") or a
+// persona key, and Tags are the session tags the attempt sets.
+type Assume struct {
+	Role string            `yaml:"role"`
+	Tags map[string]string `yaml:"tags,omitempty"`
+}
+
+// Compare names the identity an ABAC comparison measures against: a persona key, with the
+// attribute roles it chains into (abac_equivalence) or the largest allowed difference
+// (abac_latency).
+type Compare struct {
+	Persona        string   `yaml:"persona"`
+	AttributeRoles []string `yaml:"attribute_roles,omitempty"`
+	MaxDeltaMillis int      `yaml:"max_delta_ms,omitempty"`
+}
+
+// Relabel is the domain change of a re-derivation case.
+type Relabel struct {
+	From string `yaml:"from"`
+	To   string `yaml:"to"`
+}
+
 // Persona is one identity under test.
 type Persona struct {
 	Key string `yaml:"key"`
+	// Via is the persona key of a tag source: the runner assumes it, and it assumes this persona
+	// with each case's session_tags, as a federation provider would (spec 004, full mode)
+	Via string `yaml:"via,omitempty"`
 	// Requires names a fixture capability the persona needs. "consumer" personas run only when
 	// the fixture has a consumer account (spec 003); otherwise they are skipped.
 	Requires string `yaml:"requires,omitempty"`
@@ -332,12 +406,15 @@ func (m *Matrix) Validate() error {
 		if p.Requires != "" && (p.Requires != Consumer || m.Mode != Full) {
 			errs = append(errs, fmt.Errorf("persona %s: requires must be %q, in full mode", p.Key, Consumer))
 		}
+		if p.Via != "" && (m.Mode != Full || !keyPattern.MatchString(p.Via) || p.Via == p.Key) {
+			errs = append(errs, fmt.Errorf("persona %s: via must name another persona key, in full mode", p.Key))
+		}
 		for _, c := range p.Cases {
 			if ids[c.ID] {
 				errs = append(errs, fmt.Errorf("duplicate case id %q", c.ID))
 			}
 			ids[c.ID] = true
-			for _, err := range m.validateCase(c) {
+			for _, err := range m.validateCase(p, c) {
 				errs = append(errs, fmt.Errorf("persona %s case %s: %w", p.Key, c.ID, err))
 			}
 		}
@@ -345,7 +422,7 @@ func (m *Matrix) Validate() error {
 	return errors.Join(errs...)
 }
 
-func (m *Matrix) validateCase(c Case) []error {
+func (m *Matrix) validateCase(p Persona, c Case) []error {
 	var errs []error
 	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
 	if c.ID == "" {
@@ -363,9 +440,10 @@ func (m *Matrix) validateCase(c Case) []error {
 	if !slices.Contains([]Expect{Allowed, Denied, Rejected, Absent, Inspect, Match}, c.Expect) {
 		add("unknown expect %q", c.Expect)
 	}
-	if slices.Contains(CheckOps, c.Op) != (c.Expect == Match) {
-		add("expect match is for check ops (%v), and check ops need expect: match", CheckOps)
+	if c.Op.isMatch() != (c.Expect == Match) {
+		add("expect match is for check ops (%v) and %v, and check ops need expect: match", CheckOps, matchOps)
 	}
+	errs = append(errs, m.validateAbac(p, c)...)
 	if len(c.ExpectValues) > 0 && c.Expect != Match {
 		add("expect_values needs expect: match")
 	}
@@ -438,6 +516,80 @@ func (m *Matrix) validateCase(c Case) []error {
 	}
 	if m.Mode == Probe && c.Resource.Via != "" {
 		add("via is for full mode; probe cases name their workgroup")
+	}
+	return errs
+}
+
+// attributeRolePattern is "<mapping>/<label value>"
+var attributeRolePattern = regexp.MustCompile(`^[A-Za-z0-9_+=,.@-]{1,64}/[a-z0-9_-]+$`)
+
+// validateAbac checks the spec 004 fields: they need full mode, label style, and for session tags a
+// tag source.
+func (m *Matrix) validateAbac(p Persona, c Case) []error {
+	var errs []error
+	add := func(format string, a ...any) { errs = append(errs, fmt.Errorf(format, a...)) }
+	abac := slices.Contains(AbacOps, c.Op) || len(c.SessionTags) > 0 || c.AttributeRole != "" || p.Via != ""
+	if !abac {
+		if c.Assume != nil || c.Compare != nil || c.Relabel != nil {
+			add("assume and compare belong to ABAC ops (%v)", AbacOps)
+		}
+		if c.WithinSeconds < 0 || c.WithinSeconds > 900 {
+			add("within_seconds must be 0 to 900")
+		}
+		return errs
+	}
+	if m.Mode != Full || c.Style != Label {
+		add("ABAC cases run in full mode with style: label")
+	}
+	if len(c.SessionTags) > 0 && p.Via == "" {
+		add("session_tags need a persona with via (the tag source)")
+	}
+	if c.AttributeRole != "" && !attributeRolePattern.MatchString(c.AttributeRole) {
+		add("attribute_role must be <mapping>/<label value>, got %q", c.AttributeRole)
+	}
+	if c.WithinSeconds < 0 || c.WithinSeconds > 900 {
+		add("within_seconds must be 0 to 900")
+	}
+	if (c.Assume != nil) != (c.Op == AssumeAttributeRole) {
+		add("assume is required by, and only for, %s", AssumeAttributeRole)
+	}
+	if c.Assume != nil && c.Assume.Role == "" {
+		add("assume.role is required")
+	}
+	if (c.Relabel != nil) != (c.Op == InvokeReconcilerWait) {
+		add("relabel is required by, and only for, %s", InvokeReconcilerWait)
+	}
+	if (c.Compare != nil) != (c.Op == AbacEquivalence || c.Op == AbacLatency) {
+		add("compare is required by, and only for, %s and %s", AbacEquivalence, AbacLatency)
+	}
+	switch c.Op {
+	case AssumeAttributeRole:
+		if c.Expect != Allowed && c.Expect != Denied {
+			add("%s expects allowed or denied", c.Op)
+		}
+	case InvokeReconcilerWait:
+		if c.Phase != Scenario || c.Resource.Table == "" || c.Relabel == nil || c.Relabel.From == "" || c.Relabel.To == "" || c.Relabel.From == c.Relabel.To {
+			add("%s runs in phase scenario on a named table, with relabel from and to (different domains)", c.Op)
+		}
+	case AuditLookup:
+		if c.Resource.Table == "" {
+			add("%s needs a named table to read", c.Op)
+		}
+	case AbacEquivalence:
+		if c.Compare != nil && (c.Compare.Persona == "" || len(c.Compare.AttributeRoles) == 0) {
+			add("%s needs compare.persona and compare.attribute_roles", c.Op)
+		}
+	case AbacLatency:
+		if c.Compare != nil && (c.Compare.Persona == "" || c.Compare.MaxDeltaMillis <= 0 || c.Resource.Table == "") {
+			add("%s needs compare.persona, compare.max_delta_ms, and a named table", c.Op)
+		}
+	}
+	if c.Compare != nil {
+		for _, r := range c.Compare.AttributeRoles {
+			if !attributeRolePattern.MatchString(r) {
+				add("compare.attribute_roles entries must be <mapping>/<label value>, got %q", r)
+			}
+		}
 	}
 	return errs
 }

@@ -26,13 +26,18 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/athena"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	cttypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
 	"github.com/aws/aws-sdk-go-v2/service/glue"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/lakeformation"
 	lftypes "github.com/aws/aws-sdk-go-v2/service/lakeformation/types"
+	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3tables"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/kbrockhoff/terraform-aws-lakehouse/verify/internal/identity"
@@ -66,6 +71,9 @@ full mode (sandbox accounts, from a repository checkout through make verify-*):
   detect         apply each misconfiguration overlay and require a failing case
   cleanup        sweep a run's resources by prefix and restore the data-lake settings
   check-target   refuse unless the credentials point at the run's checked account and Region
+  abac-teardown-check
+                 fail if conditioned ABAC grants remain on the run's catalogs after the fixture
+                 removed its native mappings (spec 004 FR-018)
   consumer-admin with consumer-account credentials, add LFVERIFY_CONSUMER_ADMIN_ARN as a
                  data-lake admin there, keeping every other setting
   probe-matrix   derive a probe matrix from --matrix (full) and --manifest, written to --out
@@ -81,20 +89,21 @@ preflight refusal
 // commandFlags lists the flags each command reads, for its --help (FR-036). Parsing accepts
 // every flag for every command, so scripts that pass an unused flag keep working.
 var commandFlags = map[string][]string{
-	"probe":          {"matrix", "run-id", "out", "workers"},
-	"example-matrix": {"out"},
-	"preflight":      {"mode", "matrix", "manifest", "run-id", "out", "allow-list"},
-	"snapshot":       {"matrix", "name", "run-id", "out"},
-	"run":            {"mode", "matrix", "manifest", "run-id", "out", "workers", "only", "static-only"},
-	"diff":           {"run-id", "out"},
-	"audit":          {"run-id", "since"},
-	"seed":           {"manifest", "run-id"},
-	"detect":         {"matrix", "manifest", "run-id", "out", "apply-cmd", "workers"},
-	"cleanup":        {"run-id", "out", "tables-only"},
-	"check-target":   {"run-id", "out"},
-	"consumer-admin": {"allow-list"},
-	"probe-matrix":   {"matrix", "manifest", "run-id", "out"},
-	"version":        {},
+	"probe":               {"matrix", "run-id", "out", "workers"},
+	"example-matrix":      {"out"},
+	"preflight":           {"mode", "matrix", "manifest", "run-id", "out", "allow-list"},
+	"snapshot":            {"matrix", "name", "run-id", "out"},
+	"run":                 {"mode", "matrix", "manifest", "run-id", "out", "workers", "only", "static-only"},
+	"diff":                {"run-id", "out"},
+	"audit":               {"run-id", "since"},
+	"seed":                {"manifest", "run-id"},
+	"detect":              {"matrix", "manifest", "run-id", "out", "apply-cmd", "workers"},
+	"cleanup":             {"run-id", "out", "tables-only"},
+	"check-target":        {"run-id", "out"},
+	"abac-teardown-check": {"manifest"},
+	"consumer-admin":      {"allow-list"},
+	"probe-matrix":        {"matrix", "manifest", "run-id", "out"},
+	"version":             {},
 }
 
 // version and commit are set by release builds: -ldflags "-X main.version=<tag> -X main.commit=<sha>"
@@ -299,6 +308,8 @@ func dispatch(ctx context.Context, cmd string, args []string) error {
 		return cmdCleanup(ctx, f)
 	case "check-target":
 		return cmdCheckTarget(ctx, f)
+	case "abac-teardown-check":
+		return cmdAbacTeardownCheck(ctx, f)
 	case "consumer-admin":
 		return cmdConsumerAdmin(ctx, f)
 	case "probe-matrix":
@@ -430,6 +441,10 @@ func newRunner(ctx context.Context, f *flags, e *env, m *matrix.Matrix, man *man
 	r := &runner.Runner{
 		Matrix: m, Manifest: man, Assumer: as, Runner: rc, Inspector: inspect.Inspector{LF: rc.LF},
 		AccountID: e.account, RunID: f.runID, Workers: f.workers, StaticOnly: f.staticOnly, Log: logf,
+	}
+	if m.Mode == matrix.Full {
+		// audit_lookup (spec 004) reads CloudTrail as the runner
+		r.CloudTrail = cloudtrail.NewFromConfig(e.cfg)
 	}
 	if f.only != "" {
 		r.Only = strings.Split(f.only, ",")
@@ -845,6 +860,8 @@ func cmdCleanup(ctx context.Context, f *flags) error {
 	sw := &preflight.Sweeper{
 		LF: lakeformation.NewFromConfig(e.cfg), S3Tables: s3tables.NewFromConfig(e.cfg), Athena: athena.NewFromConfig(e.cfg),
 		S3: s3.NewFromConfig(e.cfg), IAM: iam.NewFromConfig(e.cfg), Glue: glue.NewFromConfig(e.cfg), KMS: kms.NewFromConfig(e.cfg),
+		Lambda: lambda.NewFromConfig(e.cfg), Logs: cloudwatchlogs.NewFromConfig(e.cfg), SQS: sqs.NewFromConfig(e.cfg),
+		Events: eventbridge.NewFromConfig(e.cfg), Alarms: cloudwatch.NewFromConfig(e.cfg), RLS: lakeformation.NewFromConfig(e.cfg),
 		Prefix: "lfv-" + f.runID, Log: logf,
 	}
 	if f.tablesOnly {
@@ -886,6 +903,44 @@ func cmdCheckTarget(ctx context.Context, f *flags) error {
 		return err
 	}
 	return preflight.CheckTarget(filepath.Join(dir, "target.json"), e.target())
+}
+
+// cmdAbacTeardownCheck runs after the teardown's stage 1 apply removed the native mappings: the
+// reconciler must have revoked every conditioned grant it made on the run's catalogs (spec 004
+// FR-018, Operational Validation 6).
+func cmdAbacTeardownCheck(ctx context.Context, f *flags) error {
+	man, err := f.loadManifest()
+	if err != nil {
+		return err
+	}
+	if man == nil {
+		return fmt.Errorf("%w: --manifest is required", errUsage)
+	}
+	if man.Abac == nil {
+		logf("the manifest has no ABAC fixture; nothing to check")
+		return nil
+	}
+	e, err := load(ctx)
+	if err != nil {
+		return err
+	}
+	// ListPermissions reads only the current account and Region: elsewhere it would find no run
+	// catalogs and report a clean teardown. The run's target record sits next to its manifest.
+	if err := preflight.CheckTarget(filepath.Join(filepath.Dir(f.manifest), "target.json"), e.target()); err != nil {
+		return err
+	}
+	left, err := preflight.AbacLeftovers(ctx, ops.NewClients(e.cfg).LF, man)
+	if err != nil {
+		return err
+	}
+	for _, l := range left {
+		logf("left over: %s", l)
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("%d conditioned ABAC grants remain after the native mappings were removed (FR-018)", len(left))
+	}
+	logf("no conditioned ABAC grants remain on run %s's catalogs", man.RunID)
+	return nil
 }
 
 // cmdConsumerAdmin makes LFVERIFY_CONSUMER_ADMIN_ARN a data-lake admin in the consumer sandbox

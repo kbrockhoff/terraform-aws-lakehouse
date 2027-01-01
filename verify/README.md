@@ -87,7 +87,8 @@ It covers these personas:
 - Go 1.26, Terraform >= 1.11, the AWS CLI, and `openssl`.
 - An AWS session (`AWS_PROFILE=…`) for the runner:
   - **Full mode**: the runner becomes the fixture owner and a data-lake admin, and needs to
-    create IAM roles, S3 Tables, Glue, Lake Formation, Athena, S3, and KMS resources.
+    create IAM roles, S3 Tables, Glue, Lake Formation, Athena, S3, and KMS resources, and, for
+    the ABAC reconciler, Lambda, CloudWatch Logs and alarms, SQS, and EventBridge resources.
   - **Probe mode**: the runner needs `ReadOnlyAccess`, `sts:AssumeRole` on the persona roles,
     `iam:SimulatePrincipalPolicy` on itself, and `lakeformation:GetDataAccess`. Lake Formation
     requires `GetDataAccess` to list permissions on federated S3 Tables databases;
@@ -139,6 +140,7 @@ It covers these personas:
 | `make verify-up`, `verify-seed`, `verify-run`, `verify-down` | The same steps one at a time. They use the last run ID, or `RUN_ID=…` |
 | `make verify-detect` | Applies each misconfiguration overlay and requires at least one failing case, and for `missing_grant` one in each style (Detection SLO) |
 | `make verify-cleanup RUN_ID=…` | Sweeps an interrupted run by prefix and restores the settings |
+| `make verify-abac-teardown-check RUN_ID=…` | Fails if conditioned ABAC grants remain on the run's catalogs. `verify-down` runs it after the stage 1 apply removes the mappings (spec 004 FR-018) |
 | `make verify-probe MATRIX=…` | `lfverify probe`: preflight → snapshot → run → snapshot → diff |
 | `make verify-dist VERSION=…` | Release archives for linux, darwin, and windows on amd64 and arm64, with `SHA256SUMS`, in `verify/out/dist/`. CI runs it with `VERSION=ci` |
 | `make verify-probe-audit RUN_ID=…` | CloudTrail change events from the probe's sessions |
@@ -224,6 +226,48 @@ Optional checks are:
   named baseline's workgroups, which every persona reaches, so a label-style denial comes from
   Lake Formation rather than the module's workgroup-scoped IAM policy.
 
+### Attribute-based access (spec 004)
+
+Tenant alpha's attribute mappings are configured through the module itself at stage 2
+([`fixture/abac.tf`](fixture/abac.tf)): `dept_ar` (attribute roles) and `dept_ng` (native grants,
+requiring `Employment=Employee`) map `Department` to the domain label, `emp_rows` filters
+`alpha/raw` rows by the `EmployeeId` session tag, and `dept_describe` is describe-only. The
+fixture adds a tag source (`abac_idp`), one eligible role per method (`abac_ar`, `abac_ng`), and a
+role that is not eligible (`abac_other`). The eligible roles' trust policies are the module's
+`abac_trust_statements` appended to an allow that also lets the role itself and `abac_other` tag
+sessions, so the guidance, not a missing allow, is what the denial cases test. The fixture turns
+off `abac_config.eligible_trust_check`, because its `depends_on = [module.lakehouse]` cycles with
+the check.
+
+ABAC cases run in full mode with `style: label` and take these fields:
+
+- `via` on a persona: the tag source persona. The runner assumes it, and it assumes the persona
+  with the case's `session_tags`. Every case is a new session, so tag-switch cases in the
+  scenario phase really are "the next session";
+- `session_tags`: the session tags of the case's session;
+- `attribute_role: <mapping>/<label value>`: chains the session into that attribute role first;
+- `within_seconds`: the positive retry window of the case (native grants appear after the
+  reconciler runs), or the SLO of the ops below (at most 900).
+
+The ABAC operations are:
+
+- `assume_attribute_role` with `assume: {role, tags}`: one AssumeRole attempt from the case's
+  session into an attribute role (`<mapping>/<label value>`) or a persona's role, setting `tags`.
+  The self-tag and chained-tag cases expect `denied`;
+- `invoke_reconciler_wait` with `relabel: {from, to}` (scenario phase): creates
+  `<table>_<run>` labeled `from`, waits until the session reads it, relabels it `to`, and waits
+  until it cannot, each within `within_seconds` (default 300). The latencies are in the report;
+- `audit_lookup`: reads the table, then requires the read's `StartQueryExecution` or
+  `GetDataAccess` record under the session's access key and the `AssumeRole` record that issued
+  the key with the session tags, within `within_seconds` (default 900);
+- `abac_equivalence` with `compare: {persona, attribute_roles}`: the tables and columns the
+  session sees must equal the union of what `compare.persona` sees through the attribute roles
+  that accept the same tags;
+- `abac_latency` with `compare: {persona, max_delta_ms}`: the median planning time of three
+  counts as the session must be within `max_delta_ms` of the static persona's.
+
+These four use `expect: match`; `assume_attribute_role` uses `allowed` or `denied`.
+
 ### Updating expectations
 
 Each expectation encodes a documented Lake Formation rule, cited in `rule:`. When AWS behavior
@@ -250,17 +294,21 @@ authorization, such as `INTERNAL_ERROR_QUERY_ENGINE`, so an engine fault never c
 
 `make verify-cleanup RUN_ID=<id>` works even without Terraform state. It deletes, in order:
 
-1. data cells filters;
-2. grants to `lfv-<id>-*` roles;
-3. `lfv-<id>-*` LF-tags;
-4. table buckets, with their tables and namespaces;
-5. workgroups;
-6. results buckets;
-7. the account integration (the `bucket/*` registration and the `s3tablescatalog` federated
+1. the ABAC reconcilers' resources (spec 004): `lfv-<id>-*` EventBridge rules (targets first),
+   Lambda functions, SQS queues, and CloudWatch alarms, and `/aws/lambda/lfv-<id>-*` log groups;
+2. `lfv-<id>-*` RLS policies, detached from every attachment first;
+3. data cells filters;
+4. grants to `lfv-<id>-*` roles, and grants to `<account>:IAMPrincipals` on the run's catalogs
+   (the reconciler's conditioned grants);
+5. `lfv-<id>-*` LF-tags;
+6. table buckets, with their tables and namespaces;
+7. workgroups;
+8. results buckets;
+9. the account integration (the `bucket/*` registration and the `s3tablescatalog` federated
    catalog), but only when the registration's role carries the run prefix, so another
    deployment's integration is never touched;
-8. persona roles;
-9. KMS keys tagged `LfverifyRun=<id>`, scheduled for deletion with the 7-day minimum window.
+10. persona roles, including the reconciler execution roles;
+11. KMS keys tagged `LfverifyRun=<id>`, scheduled for deletion with the 7-day minimum window.
 
 It then restores the data-lake settings from `settings.before.json`.
 

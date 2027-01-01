@@ -32,6 +32,9 @@ type Observed struct {
 	RowCount    *int             `json:"row_count,omitempty"`
 	Permissions []string         `json:"permissions,omitempty"`
 	ScanBytes   int64            `json:"scan_bytes,omitempty"`
+	// Latency is what an ABAC op measured (spec 004): re-derivation seconds, audit delivery
+	// seconds, or planning milliseconds, as each key names
+	Latency map[string]float64 `json:"latency,omitempty"`
 }
 
 // Result is one executed case instance.

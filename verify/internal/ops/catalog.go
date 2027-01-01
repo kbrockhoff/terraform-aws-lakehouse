@@ -87,6 +87,37 @@ func (c *Clients) ListTables(ctx context.Context, t manifest.Target) Result {
 	return Result{Outcome: classify.Allowed, Names: names}
 }
 
+// Visible lists every table in the target's namespace with the columns the caller may see, as
+// "table.column" entries; a table with no visible column is listed as "table". Lake Formation
+// filters both (spec 004 abac-equivalence).
+func (c *Clients) Visible(ctx context.Context, t manifest.Target) ([]string, Result) {
+	var out []string
+	p := glue.NewGetTablesPaginator(c.Glue, &glue.GetTablesInput{CatalogId: aws.String(t.CatalogID), DatabaseName: aws.String(t.Database)})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return nil, fromErr(err, classify.Exists{Resource: true})
+		}
+		for _, tb := range page.TableList {
+			name := aws.ToString(tb.Name)
+			var cols []string
+			if sd := tb.StorageDescriptor; sd != nil {
+				for _, col := range sd.Columns {
+					cols = append(cols, name+"."+aws.ToString(col.Name))
+				}
+			}
+			for _, col := range tb.PartitionKeys {
+				cols = append(cols, name+"."+aws.ToString(col.Name))
+			}
+			if len(cols) == 0 {
+				cols = []string{name}
+			}
+			out = append(out, cols...)
+		}
+	}
+	return out, Result{Outcome: classify.Allowed}
+}
+
 // GetTable reads a table's schema. Lake Formation returns only the columns the caller may see,
 // so Columns is the visible schema (FR-011, FR-017).
 func (c *Clients) GetTable(ctx context.Context, t manifest.Target) Result {

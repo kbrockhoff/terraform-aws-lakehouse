@@ -383,7 +383,7 @@ variable "governance_config" {
 # (var.tenant), so platform-applied and standalone tenants are validated identically.
 # This object type must stay identical to modules/tenant var.tenant.
 variable "tenants" {
-  description = "Tenants to provision with the platform, keyed by tenant name. Each entry is applied through modules/tenant."
+  description = "Tenants to provision with the platform, keyed by tenant name. Each entry is applied through modules/tenant. attribute_mappings map identity session tags to label values for attribute-based access (spec 004); generated mappings come through abac_attribute_mappings."
   type = map(object({
     owner                 = string
     sensitivity           = string
@@ -430,12 +430,61 @@ variable "tenants" {
       domains                 = optional(list(string))
       compliance_acknowledged = optional(bool, false)
     })), {})
+    # Attribute mappings (spec 004): session tag values that select label values. The tenant
+    # module validates them (FR-004).
+    attribute_mappings = optional(map(object({
+      session_tag_key      = string
+      label                = string
+      values               = map(list(string))
+      zones                = optional(list(string))
+      eligible_principals  = list(string)
+      method               = optional(string, "native_grant")
+      sensitivity_values   = optional(list(string))
+      regulations          = optional(set(string), [])
+      domains              = optional(list(string))
+      trusted_tag_sources  = optional(list(string), [])
+      require_session_tags = optional(map(list(string)), {})
+      access               = optional(string, "read")
+      row_filter = optional(object({
+        expression = string
+        columns    = map(string)
+      }))
+    })), {})
   }))
   default = {}
 
   validation {
     condition     = alltrue([for k in keys(var.tenants) : can(regex("^[a-z][a-z0-9]{1,31}$", k))])
     error_message = "Tenant names must match ^[a-z][a-z0-9]{1,31}$."
+  }
+}
+
+variable "abac_attribute_mappings" {
+  description = "Generated attribute mappings (spec 004 FR-001): tenant name, then mapping name, then the same object as tenants[*].attribute_mappings, as authztools translate lakehouse-abac emits. Each tenant gets its own entry; modules/tenant validates it."
+  type = map(map(object({
+    session_tag_key      = string
+    label                = string
+    values               = map(list(string))
+    zones                = optional(list(string))
+    eligible_principals  = list(string)
+    method               = optional(string, "native_grant")
+    sensitivity_values   = optional(list(string))
+    regulations          = optional(set(string), [])
+    domains              = optional(list(string))
+    trusted_tag_sources  = optional(list(string), [])
+    require_session_tags = optional(map(list(string)), {})
+    access               = optional(string, "read")
+    row_filter = optional(object({
+      expression = string
+      columns    = map(string)
+    }))
+  })))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for t in keys(var.abac_attribute_mappings) : contains(keys(var.tenants), t)])
+    error_message = "abac_attribute_mappings names tenants that are not in var.tenants: ${join(", ", [for t in keys(var.abac_attribute_mappings) : t if !contains(keys(var.tenants), t)])}."
   }
 }
 
@@ -577,6 +626,68 @@ variable "alarms_config" {
 # ----
 # Cost Estimation
 # ----
+
+variable "abac_config" {
+  description = <<-EOT
+    Attribute-based access settings (spec 004) that environment defaults do not cover.
+    - role_budget: maximum attribute roles across all tenants (default 1000, the default IAM role quota).
+    - trust_policy_max_chars: maximum attribute-role trust policy length (default 2048, the default IAM quota).
+    - session_duration_seconds: attribute-role session length; null uses the environment default.
+    - reconciler_log_retention_days: ABAC reconciler log retention; null uses the environment default.
+    - reconcile_schedule: reconciler safety schedule; null uses the environment default.
+    - eligible_trust_check: warn at plan when an eligible role's trust policy or eligibility tag
+      falls short (default true). Set false when a caller declares depends_on on this module:
+      Terraform cannot order the check's scoped role lookup after such a dependency and reports a
+      cycle.
+  EOT
+  type = object({
+    role_budget                   = optional(number, 1000)
+    trust_policy_max_chars        = optional(number, 2048)
+    session_duration_seconds      = optional(number)
+    reconciler_log_retention_days = optional(number)
+    reconcile_schedule            = optional(string)
+    eligible_trust_check          = optional(bool, true)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = var.abac_config.role_budget >= 1 && var.abac_config.role_budget <= 5000 && floor(var.abac_config.role_budget) == var.abac_config.role_budget
+    error_message = "abac_config.role_budget must be a whole number from 1 to 5000, got ${var.abac_config.role_budget}."
+  }
+
+  validation {
+    condition     = var.abac_config.trust_policy_max_chars >= 1 && var.abac_config.trust_policy_max_chars <= 4096 && floor(var.abac_config.trust_policy_max_chars) == var.abac_config.trust_policy_max_chars
+    error_message = "abac_config.trust_policy_max_chars must be a whole number from 1 to 4096, got ${var.abac_config.trust_policy_max_chars}."
+  }
+
+  validation {
+    condition = var.abac_config.session_duration_seconds == null || (
+      try(var.abac_config.session_duration_seconds >= 3600 && var.abac_config.session_duration_seconds <= 43200, false)
+    )
+    error_message = "abac_config.session_duration_seconds must be null or from 3600 to 43200 seconds."
+  }
+
+  validation {
+    condition = var.abac_config.reconciler_log_retention_days == null || contains(
+      [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653],
+      coalesce(var.abac_config.reconciler_log_retention_days, 0)
+    )
+    error_message = "abac_config.reconciler_log_retention_days must be null or a CloudWatch Logs retention value (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653)."
+  }
+
+  validation {
+    condition     = var.abac_config.reconcile_schedule == null || can(regex("^(rate|cron)\\(", coalesce(var.abac_config.reconcile_schedule, "x")))
+    error_message = "abac_config.reconcile_schedule must be null or an EventBridge rate(...) or cron(...) expression."
+  }
+
+  # The one cross-tenant mapping rule (plan, Attribute role budget): attribute_role mappings create
+  # one IAM role per distinct label value, and every tenant shares the account's role quota
+  validation {
+    condition     = sum(concat([0], values({ for tn, t in var.tenants : tn => sum(concat([0], [for m in values(merge(t.attribute_mappings, try(var.abac_attribute_mappings[tn], {}))) : length(distinct(flatten(values(m.values)))) if m.method == "attribute_role"])) }))) <= var.abac_config.role_budget
+    error_message = "Attribute roles across all tenants (${sum(concat([0], values({ for tn, t in var.tenants : tn => sum(concat([0], [for m in values(merge(t.attribute_mappings, try(var.abac_attribute_mappings[tn], {}))) : length(distinct(flatten(values(m.values)))) if m.method == "attribute_role"])) })))}) exceed abac_config.role_budget (${var.abac_config.role_budget}). Largest tenants: ${join(", ", [for x in slice(reverse(sort([for tn, c in { for tn, t in var.tenants : tn => sum(concat([0], [for m in values(merge(t.attribute_mappings, try(var.abac_attribute_mappings[tn], {}))) : length(distinct(flatten(values(m.values)))) if m.method == "attribute_role"])) } : format("%06d %s", c, tn)])), 0, min(3, length(var.tenants))) : replace(x, "/^0*([0-9]+) (.*)$/", "$2 ($1)")])}. Reduce attribute_role label values, switch mappings to native_grant, or raise the IAM role quota and role_budget."
+  }
+}
 
 variable "cost_estimation_config" {
   description = "Configuration object for monthly cost estimation. catalog_kms_requests_per_month estimates Glue catalog metadata encryption requests to the catalog key in the deployment that owns the account settings."

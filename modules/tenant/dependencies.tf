@@ -12,3 +12,8 @@ data "aws_iam_session_context" "current" {
 data "aws_lakeformation_data_lake_settings" "current" {
   count = var.verify_deployer_admin ? 1 : 0
 }
+
+# Exception to centralizing lookups here (principles: Make Dependencies Explicit): the ABAC
+# eligible-role trust check (modules/abac-eligible-check, called from abac.tf) reads each eligible
+# role through a data source scoped to its check block, so a missing or unreadable role is a
+# warning, not a plan failure (spec 004 T035, analysis C2).

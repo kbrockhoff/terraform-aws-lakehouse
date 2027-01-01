@@ -36,6 +36,10 @@ precedence over this guide when the two conflict.
 - Only platform admins can ASSOCIATE the tenant and zone keys; stewards and writers label within `L(T)`; stewards grant within their tenant
 - Persona IAM policy documents are outputs; the module never attaches them
 - Every table bucket denies direct table data access (`DenyDirectTableAccess`) except to the Lake Formation data-access role, AWS service principals, and `governance_config.direct_access_exempt_principal_arns`
+- Attribute mappings (spec 004, `modules/tenant/abac.tf`): session tags select label values. `attribute_role` creates one IAM role per label value with normal LF-tag grants; `native_grant` (default) uses `modules/abac-reconciler` to grant conditioned `SELECT` on named tables to `<account>:IAMPrincipals`. Every native condition requires the reserved principal tag `lakehouse:abac-eligible:<tenant>`; an SCP denying `sts:TagSession` with `lakehouse:*` keys is a documented prerequisite. Row filters are RLS policies; `terraform_data.abac_reconciler_rls` grants the reconciler `CREATE_RLS_POLICY` through the AWS CLI, because no provider supports it
+  - `modules/abac-reconciler`: the Python 3.13 Lambda (`src/reconciler.py`, standard library plus boto3 only, boto3 imported inside the handler), its DLQ, EventBridge rules, and alarms. Unit tests in `src/test_reconciler.py` run offline with fakes (`make test-abac-reconciler`); bandit runs in `make lint` (`make lint-reconciler`)
+  - `modules/abac-trust-policy`: renders attribute-role trust policies; creates no resources
+  - `modules/abac-eligible-check`: plan-time warnings (check blocks) when an eligible role lacks the trust statements or the eligibility tag
 - Cross-account sharing (`modules/tenant/sharing.tf`): same-Region, read-only LF-tag grants with grant option to accounts approved in `sharing_config`, plus tag `DESCRIBE` so consumers re-grant by tag; row-filtered tables and unlisted regulations are excluded, and designated tenants need `compliance_acknowledged`
 
 ### Query Engine Setup
@@ -49,7 +53,7 @@ precedence over this guide when the two conflict.
 
 ### Module Files
 - Root: `variables.tf`, `locals.tf` (environment defaults, effective config, `platform_contract`), `dependencies.tf`, `main.tf` (account settings, catalog integration, guards, `module.tenant`), `kms.tf`, `lf-tags.tf`, `table-buckets.tf`, `query.tf`, `alarms.tf`, `cost-estimation.tf`, `outputs.tf`
-- `modules/tenant`: `variables.tf` (all tenant validation), `locals.tf`, `kms.tf`, `storage.tf`, `lf-tags.tf`, `permissions.tf`, `sharing.tf`, `query.tf`, `iam-documents.tf`, `alarms.tf`, `main.tf`, `outputs.tf`
+- `modules/tenant`: `variables.tf` (all tenant validation), `locals.tf`, `kms.tf`, `storage.tf`, `lf-tags.tf`, `permissions.tf`, `sharing.tf`, `query.tf`, `iam-documents.tf`, `alarms.tf`, `abac.tf`, `main.tf`, `outputs.tf`
 - Examples: `defaults`, `complete`, `secondary`, `standalone-tenant`, `deployer`; tests in `test/` are plan-only (`make test`)
 
 ### Access Verification Harness

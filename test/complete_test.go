@@ -79,8 +79,10 @@ func TestTerraformCompleteExample(t *testing.T) {
 	assert.Equal(t, []string{"no", "yes"}, gdpr[key("reg-gdpr")])
 	for addr, expr := range readers {
 		_, hasDomain := expr[key("domain")]
-		assert.Equal(t, strings.Contains(addr, `tenant["finance"]`) && strings.Contains(addr, `["controller"]`), hasDomain,
-			"only the domain-limited finance reader filters by domain: %s", addr)
+		// Attribute roles of a domain-driven mapping pin the domain they stand for (spec 004)
+		domainDriven := strings.Contains(addr, `["abac/department_domain/`)
+		assert.Equal(t, (strings.Contains(addr, `tenant["finance"]`) && strings.Contains(addr, `["controller"]`)) || domainDriven, hasDomain,
+			"only the domain-limited finance reader and domain attribute roles filter by domain: %s", addr)
 	}
 
 	// claims database labels
@@ -166,7 +168,11 @@ func TestTerraformCompleteExample(t *testing.T) {
 
 	// Read-only admins are authoritative like admins, so applies no longer erase them
 	settings := after(changes[shared+`module.account_settings[0].aws_lakeformation_data_lake_settings.this`])
-	assert.Equal(t, []string{"arn:aws:iam::123456789012:role/lakehouse-auditor"}, strs(settings["read_only_admins"]))
+	// plus the sales tenant's ABAC reconciler, which must list its own grants (spec 004, sandbox S6)
+	readOnly := strs(settings["read_only_admins"])
+	require.Len(t, readOnly, 2)
+	assert.Contains(t, readOnly, "arn:aws:iam::123456789012:role/lakehouse-auditor")
+	assert.Regexp(t, `^arn:aws:iam::[0-9]{12}:role/.+-sales-abac-reconciler$`, readOnly[1])
 
 	// Databases carry their zone, which only platform admins can associate
 	for _, z := range []string{"raw", "curated", "consumption"} {
@@ -236,7 +242,10 @@ func TestTerraformCompleteExample(t *testing.T) {
 		assert.NotEmpty(t, tg["ModuleVersion"], addr)
 		assert.Equal(t, "Production", tg["ModuleEnvType"], addr)
 		for k := range tg {
-			assert.True(t, allowedTags[k], "%s: unexpected module-created tag %s", addr, k)
+			// Attribute roles name what they stand for (spec 004), for access reviews
+			abacRoleTag := strings.Contains(addr, "aws_iam_role.abac[") &&
+				(k == "lakehouse:tenant" || k == "lakehouse:mapping" || k == "lakehouse:label-value")
+			assert.True(t, allowedTags[k] || abacRoleTag, "%s: unexpected module-created tag %s", addr, k)
 		}
 	}
 
@@ -463,6 +472,35 @@ func TestCompleteExampleSecurityControls(t *testing.T) {
 	}
 	assert.GreaterOrEqual(t, bucketPolicyDocs, 4, "zone, dedicated, shared results, and tenant results policies")
 
+	// The platform key lets the account use it through SQS only for the ABAC reconciler roles: no
+	// SQS statement may lack the aws:PrincipalArn condition (spec 004 T039, analysis S1)
+	sqsStatements := 0
+	for addr, statements := range policyDocStatements(plan) {
+		for _, sm := range statements {
+			vars := map[string][]string{}
+			for _, c := range list(sm["condition"]) {
+				cm := c.(map[string]interface{})
+				vars[cm["variable"].(string)] = strs(cm["values"])
+			}
+			viaSQS := false
+			for _, v := range vars["kms:ViaService"] {
+				viaSQS = viaSQS || strings.HasPrefix(v, "sqs.")
+			}
+			// Key policies only; the reconciler's own role policy uses the key through SQS by design
+			isKeyPolicy := regexp.MustCompile(`key_policy|kms`).MatchString(addr) && !strings.Contains(addr, "module.abac_reconciler")
+			if !viaSQS || !isKeyPolicy {
+				continue
+			}
+			sqsStatements++
+			require.Contains(t, vars, "aws:PrincipalArn", "%s: %v grants key use through SQS without a principal condition", addr, sm["sid"])
+			for _, arn := range vars["aws:PrincipalArn"] {
+				assert.Regexp(t, `:role/.+-\*-abac-reconciler$`, arn, "%s: only reconciler roles", addr)
+			}
+			assert.Contains(t, vars, "kms:CallerAccount", "%s", addr)
+		}
+	}
+	assert.Equal(t, 1, sqsStatements, "exactly the AbacReconcilerDlq statement")
+
 	// Every Lake Formation principal comes from the example's inputs or the caller (admin)
 	tfvars, err := os.ReadFile("../examples/complete/tenants.auto.tfvars")
 	require.NoError(t, err)
@@ -479,6 +517,16 @@ func TestCompleteExampleSecurityControls(t *testing.T) {
 	for addr, rc := range changes {
 		if rc.Type == "aws_lakeformation_permissions" {
 			principal, _ := after(rc)["principal"].(string)
+			// Attribute roles and the ABAC reconciler role are created by the module, so their ARNs
+			// are known only at apply (spec 004)
+			moduleRole := strings.Contains(addr, `["abac/`) || strings.Contains(addr, ".abac_reconciler_")
+			if principal == "" && moduleRole {
+				continue
+			}
+			// The reconciler role's ARN is derived from its name, so it is known at plan
+			if moduleRole && regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/[a-z0-9-]+-sales-abac-reconciler$`).MatchString(principal) {
+				continue
+			}
 			assert.True(t, allowed[principal], "%s grants to %s, which is not an input principal", addr, principal)
 		}
 	}

@@ -17,6 +17,8 @@ The design and its verified deviations are in [`specs/001-governed-lakehouse/pla
 - **Open Table Catalog**: Apache Iceberg tables in the federated `s3tablescatalog`, queryable from Athena and other engines
 - **Governed Access**: LF-tag access by tenant, zone, sensitivity, regulation, and domain on databases, tables, and
   columns, with delegated tenant stewards and row filters
+- **Attribute-Based Access**: identity session tags, such as `Department`, select label values through attribute
+  mappings, with per-user row filters and mappings generated from verified policies
 - **Query Isolation**: an Athena workgroup per tenant with encrypted, isolated results, scan limits, and alarms, plus an opt-in DML workgroup for writers
 - **Environment-Aware**: security, durability, monitoring, and cost defaults derived from `environment_type`
 - **Encryption by Default**: a customer-managed KMS key created by default, or bring your own
@@ -244,6 +246,224 @@ def label(catalog, db, table, columns, prefix, regulations):
 
 Lake Formation does not enforce the roll-up, and the module does not detect drift.
 
+## Attribute Mappings
+
+Attribute mappings let a tenant drive access from identity session tags instead of one persona per
+label value (spec 004). An identity provider asserts a tag at sign-in, such as `Department=Finance`;
+a mapping translates its values into platform label values, and the session reads the tenant's data
+carrying those labels. Each tenant declares mappings in `tenants[*].attribute_mappings`, or receives
+generated ones through `abac_attribute_mappings` (see [Generated Mappings](#generated-mappings)).
+
+```hcl
+tenants = {
+  finance = {
+    # ...
+    attribute_mappings = {
+      department = {
+        session_tag_key = "Department"
+        label           = "domain"
+        values = {
+          Finance = ["finance"]
+          FinOps  = ["finance", "operations"]
+        }
+        zones               = ["consumption"]
+        eligible_principals = ["arn:aws:iam::111122223333:role/finance-analyst"]
+        sensitivity_values  = ["public", "internal"]
+        trusted_tag_sources = ["arn:aws:iam::111122223333:saml-provider/corporate-idp"]
+        # Optional: every listed tag must be present with a listed value
+        require_session_tags = { Employment = ["Employee"] }
+      }
+    }
+  }
+}
+```
+
+A `finance-analyst` session tagged `Department=Finance` then reads the tenant's consumption tables
+labeled `domain = finance`, up to `internal` sensitivity; `FinOps` adds `operations`. No per-domain
+role exists. `label` can be `domain`, `sensitivity`, or `regulation`; the zone and tenant labels can
+never be driven by tags, so tenant isolation never depends on a session tag.
+
+### Methods
+
+| | `native_grant` (default) | `attribute_role` |
+|---|---|---|
+| How | A reconciler Lambda grants `SELECT` on the tenant's named tables and columns whose labels match, to `<account>:IAMPrincipals`, with a condition on the session's principal tags | One IAM role per translated label value, holding that value's normal LF-tag grants; eligible sessions assume it |
+| Assumption step | None: the identity keeps its own role | The session assumes the attribute role; a source identity set at federation carries through for audit |
+| Compute | A Lambda per tenant, triggered by catalog and LF-tag changes and a schedule | None |
+| New or relabeled tables | Re-derived within 5 minutes (observed 19 s) | Covered at once by the LF-tag grants |
+| Row filters, describe-only | Row filters only | Describe-only only |
+
+Changing `method` is a configuration change: the same apply removes the old method's grants and
+roles. The sandbox verified that both methods show the same tables and columns for the same session
+(`abac-equivalence-*` cases).
+
+### Fail-closed rules
+
+- A missing, unmapped, or malformed tag value grants nothing; tag values match exactly (case-sensitive).
+- A session missing a `require_session_tags` key, or carrying an unlisted value, gains nothing from the mapping.
+- Mappings only grant read access (`SELECT`, or `DESCRIBE` with `access = "describe"`): never write, alter,
+  label, or grant.
+- Columns above `sensitivity_values` or with regulations the mapping does not list stay hidden, as for a static reader.
+- If the reconciler fails, no new access is granted; access removal completes when it recovers. Its errors
+  and dead-letter queue raise alarms (`modules/abac-reconciler`).
+
+### Eligibility
+
+Only `eligible_principals` (IAM role or user ARNs, no wildcards) gain anything from a mapping:
+
+- **`native_grant`**: every condition also requires the reserved principal tag
+  `lakehouse:abac-eligible:<tenant> = true`. Lake Formation conditions cannot name the caller's ARN, so
+  operators tag each eligible role with it (the `abac_eligibility_tags` output gives the key). The
+  `abac_eligible_check` warns at plan when an eligible role lacks the tag or the trust statements.
+  The tag is per tenant, not per mapping: a principal eligible for one native mapping satisfies every
+  native mapping of the tenant whose session tags it carries. Its trust statements therefore protect
+  the keys of all the tenant's native mappings.
+- **`attribute_role`**: the attribute role's trust names the eligible principals and requires the mapped
+  tag value.
+
+### Row filters
+
+A read `native_grant` mapping may add a per-user row filter:
+
+```hcl
+row_filter = {
+  expression = "employee_id = ${context.iam.EmployeeId}"
+  columns    = { employee_id = "string" }
+}
+```
+
+In HCL, write `$${context.iam.EmployeeId}` so Terraform leaves the placeholder for Lake Formation.
+Write it unquoted: a quoted placeholder is compared as literal text, and the plan rejects it. The
+filter applies to every table the mapping reaches in its zones:
+
+- a session without the referenced tag reads no rows;
+- a table without the filter's column is denied outright;
+- the filter binds every native-eligible principal of the tenant, because eligibility is per tenant;
+- Lake Formation unions row filters per principal, so the plan fails when a native mapping shares a zone with a
+  row-filtered mapping but has a different filter, or when a static reader is a native eligible principal;
+- the reconciler makes a filtered mapping's grants only after its filter is attached, and withholds them
+  while it is not.
+
+Row filters need the AWS CLI where the tenant is applied; see
+[S3 Tables Catalog](#s3-tables-catalog) for the requirement.
+
+### Describe-only mappings
+
+`access = "describe"` with `method = "attribute_role"` exposes the matching databases' and tables'
+metadata and denies every read. `native_grant` cannot offer it: Lake Formation rejects a conditioned
+`DESCRIBE` on a named table.
+
+### Limits
+
+- At most 20 mappings per tenant.
+- `attribute_role` creates one IAM role per translated label value. `abac_config.role_budget` (default 1,000,
+  the default IAM role quota) caps the total across tenants; raise the quota before raising the budget.
+- An attribute-role trust policy must fit `abac_config.trust_policy_max_chars` (default 2,048, the default IAM
+  quota; at most 4,096 with a quota increase). Split a mapping whose trust is too long.
+- Attribute-role sessions last at most 1 hour in UAT, Production, and MissionCritical, and 12 hours
+  elsewhere (`abac_config.session_duration_seconds` overrides).
+
+`account_settings_config.data_lake.authorized_session_tag_values` stays empty: it only applies to
+third-party engine integrations such as Amazon EMR, and neither method needs it (FR-014).
+
+### Trusted Session Tag Prerequisites
+
+Tags drive access only if nobody but the identity provider can set them. Operators must have these
+in place before a mapping grants anything (FR-013):
+
+1. **The identity provider emits the mapped keys**, the `require_session_tags` keys, and any key a row filter
+   reads, as session tags at federation.
+2. **Each eligible role carries the trust statements** from the `abac_trust_statements` output (keyed by
+   tenant, then role ARN: a JSON array to append to the role's trust policy). They:
+   - allow `sts:TagSession` with those keys only from the mapping's `trusted_tag_sources`;
+   - deny them from anyone else, including the role itself through role chaining;
+   - deny marking them transitive;
+   - deny setting `lakehouse:abac-eligible:*` as a session tag.
+3. **An SCP denying `sts:TagSession` with `lakehouse:*` keys is required**, not optional. The sandbox showed
+   that any role whose trust allows unrestricted `sts:TagSession` can otherwise set
+   `lakehouse:abac-eligible:<tenant> = true` on its own session and pass the native conditions. Limit
+   `iam:TagRole` and `iam:UntagRole` on that key to the deployment pipeline too:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Sid": "DenyLakehouseSessionTags",
+         "Effect": "Deny",
+         "Action": "sts:TagSession",
+         "Resource": "*",
+         "Condition": { "ForAnyValue:StringLike": { "aws:TagKeys": "lakehouse:*" } }
+       },
+       {
+         "Sid": "LimitEligibilityRoleTags",
+         "Effect": "Deny",
+         "Action": ["iam:TagRole", "iam:UntagRole"],
+         "Resource": "*",
+         "Condition": {
+           "ForAnyValue:StringLike": { "aws:TagKeys": "lakehouse:abac-eligible:*" },
+           "ArnNotLike": { "aws:PrincipalArn": "arn:aws:iam::*:role/<pipeline-role>" }
+         }
+       }
+     ]
+   }
+   ```
+
+4. **Recommended**: an SCP denying `sts:TagSession` with the mapped keys outside the identity provider's path,
+   as defense in depth for roles outside `eligible_principals`. The module does not deploy SCPs.
+5. **Mapped keys are never transitive.** A chained session does not inherit them, so a role cannot pass
+   its tags on to another.
+
+### Generated Mappings
+
+A policy compiler can write mappings from a verified policy, for example authorization-aidlc-tools
+(`translate lakehouse-abac`), which emits `tenants/<tenant>.abac.auto.tfvars.json`:
+
+```json
+{
+  "abac_attribute_mappings": {
+    "sales": {
+      "privacy_regulation": {
+        "session_tag_key": "PrivacyTraining",
+        "label": "regulation",
+        "values": { "GDPR": ["gdpr"] },
+        "zones": ["curated"],
+        "eligible_principals": ["arn:aws:iam::111122223333:role/sales-privacy-analyst"],
+        "sensitivity_values": ["public", "internal", "confidential"],
+        "trusted_tag_sources": ["arn:aws:iam::111122223333:saml-provider/corporate-idp"],
+        "require_session_tags": { "Employment": ["Employee"] }
+      }
+    }
+  }
+}
+```
+
+The shape is the same object as `tenants[*].attribute_mappings`, keyed by tenant, then mapping name.
+`method` defaults to `native_grant`. A mapping name must not appear both in the tenant's
+`attribute_mappings` and in the generated input.
+
+Terraform auto-loads `*.auto.tfvars.json` only from the root directory and does not merge one variable
+across files, so with several tenant files, load them in a `locals` block:
+
+```hcl
+locals {
+  abac_files = fileset("${path.root}/tenants", "*.abac.auto.tfvars.json")
+  abac_attribute_mappings = merge([
+    for f in local.abac_files : jsondecode(file("${path.root}/tenants/${f}")).abac_attribute_mappings
+  ]...)
+}
+
+module "lakehouse" {
+  # ...
+  abac_attribute_mappings = local.abac_attribute_mappings
+}
+```
+
+A standalone tenant pipeline passes its one file with `-var-file=tenants/<tenant>.abac.auto.tfvars.json`
+to `modules/tenant`. Verify the compiler's attestation for each file before `terraform plan`, and never
+edit the files by hand: regenerate them from the policy. The `attribute_mappings` output marks each
+mapping as hand-written or generated for access reviews (FR-016).
+
 ## Account-Level Integration Ownership
 
 The catalog integration (`modules/catalog-integration`) is an account and Region singleton: the Lake Formation
@@ -336,6 +556,12 @@ table buckets. The account-settings owner makes sure it exists:
 credentials and the deployment's Region, not Terraform's provider configuration, so a provider `assume_role` does
 not carry over. The script refuses to act unless the credentials belong to the deployment's account.
 
+**Requirements for native row filters (spec 004)**: a `native_grant` attribute mapping with `row_filter` needs the
+same AWS CLI v2, bash, and environment credentials wherever the tenant is applied. Neither the AWS provider nor awscc
+can grant `CREATE_RLS_POLICY`, so `terraform_data.abac_reconciler_rls` in the tenant module grants the reconciler that
+right and `MANAGE_TAG_POLICY` on the tenant and zone tag values through the CLI, and revokes them at destroy. The
+credentials must be a Lake Formation data-lake admin in the deployment's account; the script refuses any other account.
+
 **Upgrading** from a version whose `modules/catalog-integration` created the catalog: a `removed` block forgets
 `aws_glue_catalog.s3tables` without deleting it. The plan reports it as "will no longer be managed by Terraform, but
 will not be destroyed", and the next step finds the catalog and leaves it unchanged. Move
@@ -357,7 +583,9 @@ metadata is protected by the table bucket keys.
     key permissions. Its trust uses `aws:SourceAccount` only; Glue supplies no source ARN, and adding one breaks
     every catalog call.
   - `per_caller`: every caller needs `kms:Decrypt` and `kms:GenerateDataKey` on the key, and appears in key-use
-    audit records. Add callers with `catalog_encryption.additional_key_user_arns`.
+    audit records. Add callers with `catalog_encryption.additional_key_user_arns`. Platform tenants' native
+    `eligible_principals` are added automatically, and their attribute roles through an `aws:PrincipalArn` pattern
+    (`<prefix>-<tenant>-abac-*`). A standalone tenant's ABAC identities must be added by hand.
 
   Switching modes is one apply and replaces no Lake Formation grant.
 - **Latency**: each lookup of an object written under encryption pays a KMS decrypt, about +52 ms in service-role
@@ -512,6 +740,26 @@ The module creates no CloudTrail trail. Configure one in the account with:
   `s3tables`, and `athena`;
 - data events for `AWS::S3Tables::Table`;
 - retention of at least 90 days, or at least 1 year when any tenant is designated.
+
+With attribute mappings (spec 004, FR-015), also keep the STS management events that carry the
+session tags: `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` (the tags in
+`requestParameters.principalTags`), and `AssumeRole` for attribute roles. Lake Formation logs each data
+access as `GetDataAccess` under the session's access key, so a CloudTrail Lake query correlates
+the two by `accessKeyId`:
+
+```sql
+SELECT d.eventTime, d.userIdentity.arn, d.requestParameters, s.requestParameters AS session_tags
+FROM <event-data-store-id> d
+JOIN <event-data-store-id> s
+  ON d.userIdentity.accessKeyId = json_extract_scalar(element_at(s.responseElements, 'credentials'), '$.accessKeyId')
+WHERE d.eventSource = 'lakeformation.amazonaws.com' AND d.eventName = 'GetDataAccess'
+  AND s.eventSource = 'sts.amazonaws.com'
+  AND s.eventName IN ('AssumeRoleWithSAML', 'AssumeRoleWithWebIdentity', 'AssumeRole')
+  AND d.eventTime > '2027-01-01 00:00:00'
+```
+
+Adapt it to your event data store; the harness (`abac-*-audit` cases) checks the same link between
+the session and its data access.
 
 ## Table Maintenance
 
@@ -681,6 +929,7 @@ Live `verify-*` targets never run from `make validate` or `make test`. Sandbox r
 | Name | Version |
 | ---- | ------- |
 | <a name="requirement_terraform"></a> [terraform](#requirement\_terraform) | >= 1.11 |
+| <a name="requirement_archive"></a> [archive](#requirement\_archive) | >= 2.7 |
 | <a name="requirement_aws"></a> [aws](#requirement\_aws) | >= 6.59.0 |
 | <a name="requirement_time"></a> [time](#requirement\_time) | >= 0.12 |
 
@@ -690,6 +939,7 @@ Live `verify-*` targets never run from `make validate` or `make test`. Sandbox r
 | ---- | ------- |
 | <a name="provider_aws"></a> [aws](#provider\_aws) | >= 6.59.0 |
 | <a name="provider_terraform"></a> [terraform](#provider\_terraform) | n/a |
+| <a name="provider_time"></a> [time](#provider\_time) | >= 0.12 |
 
 ## Modules
 
@@ -705,6 +955,7 @@ Live `verify-*` targets never run from `make validate` or `make test`. Sandbox r
 
 | Name | Type |
 | ---- | ---- |
+| [aws_iam_role.abac_reconciler](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
 | [aws_kms_alias.main](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_alias) | resource |
 | [aws_kms_key.main](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/kms_key) | resource |
 | [aws_lakeformation_lf_tag.domain](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lakeformation_lf_tag) | resource |
@@ -721,18 +972,20 @@ Live `verify-*` targets never run from `make validate` or `make test`. Sandbox r
 | [aws_s3tables_table_bucket.zone](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3tables_table_bucket) | resource |
 | [aws_s3tables_table_bucket_policy.zone](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/s3tables_table_bucket_policy) | resource |
 | [aws_sns_topic.alarms](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sns_topic) | resource |
-| [terraform_data.catalog_key_guard](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.key_administrators_guard](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.s3tables_catalog](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.settings_guard](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.sharing_guard](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
 | [terraform_data.studio_guard](https://registry.terraform.io/providers/hashicorp/terraform/latest/docs/resources/data) | resource |
+| [time_sleep.abac_reconciler_role](https://registry.terraform.io/providers/hashicorp/time/latest/docs/resources/sleep) | resource |
 
 ## Inputs
 
 | Name | Description | Type | Default | Required |
 | ---- | ----------- | ---- | ------- | :------: |
 | <a name="input_name_prefix"></a> [name\_prefix](#input\_name\_prefix) | Organization unique prefix to use for resource names. Designed to be generated by terraform-external-context module. | `string` | n/a | yes |
+| <a name="input_abac_attribute_mappings"></a> [abac\_attribute\_mappings](#input\_abac\_attribute\_mappings) | Generated attribute mappings (spec 004 FR-001): tenant name, then mapping name, then the same object as tenants[*].attribute\_mappings, as authztools translate lakehouse-abac emits. Each tenant gets its own entry; modules/tenant validates it. | <pre>map(map(object({<br/>    session_tag_key      = string<br/>    label                = string<br/>    values               = map(list(string))<br/>    zones                = optional(list(string))<br/>    eligible_principals  = list(string)<br/>    method               = optional(string, "native_grant")<br/>    sensitivity_values   = optional(list(string))<br/>    regulations          = optional(set(string), [])<br/>    domains              = optional(list(string))<br/>    trusted_tag_sources  = optional(list(string), [])<br/>    require_session_tags = optional(map(list(string)), {})<br/>    access               = optional(string, "read")<br/>    row_filter = optional(object({<br/>      expression = string<br/>      columns    = map(string)<br/>    }))<br/>  })))</pre> | `{}` | no |
+| <a name="input_abac_config"></a> [abac\_config](#input\_abac\_config) | Attribute-based access settings (spec 004) that environment defaults do not cover.<br/>- role\_budget: maximum attribute roles across all tenants (default 1000, the default IAM role quota).<br/>- trust\_policy\_max\_chars: maximum attribute-role trust policy length (default 2048, the default IAM quota).<br/>- session\_duration\_seconds: attribute-role session length; null uses the environment default.<br/>- reconciler\_log\_retention\_days: ABAC reconciler log retention; null uses the environment default.<br/>- reconcile\_schedule: reconciler safety schedule; null uses the environment default.<br/>- eligible\_trust\_check: warn at plan when an eligible role's trust policy or eligibility tag<br/>  falls short (default true). Set false when a caller declares depends\_on on this module:<br/>  Terraform cannot order the check's scoped role lookup after such a dependency and reports a<br/>  cycle. | <pre>object({<br/>    role_budget                   = optional(number, 1000)<br/>    trust_policy_max_chars        = optional(number, 2048)<br/>    session_duration_seconds      = optional(number)<br/>    reconciler_log_retention_days = optional(number)<br/>    reconcile_schedule            = optional(string)<br/>    eligible_trust_check          = optional(bool, true)<br/>  })</pre> | `{}` | no |
 | <a name="input_account_settings_config"></a> [account\_settings\_config](#input\_account\_settings\_config) | Account- and Region-wide Lake Formation and Glue Data Catalog settings, managed by exactly one<br/>deployment per account and Region (the owner). Every non-default value weakens or changes an<br/>account-wide control:<br/>- owner: whether this deployment manages the settings. Null follows catalog\_integration\_config.enabled.<br/>- cross\_account\_version: Lake Formation cross-account version. 4 is the minimum for sharing<br/>  federated (S3 Tables) catalogs. 5 is irreversible; a custom cross-account grantor policy then<br/>  also needs ram:AssociateResourceSharePermission and ram:ListResourceSharePermissions.<br/>- data\_lake.allow\_external\_data\_filtering: lets EMR clusters in the allow-listed accounts filter<br/>  Lake Formation data themselves (needed for SageMaker Unified Studio EMR fine-grained access).<br/>- data\_lake.authorized\_session\_tag\_values: session tag values a trusted engine must present<br/>  (for example "Amazon EMR").<br/>- data\_lake.allow\_full\_table\_external\_data\_access: third-party engines get credentials without<br/>  session tags when the caller has full table access (needed by IAM-based Unified Studio domains).<br/>- data\_lake.trusted\_resource\_owners: accounts allowed to see caller ARNs in their CloudTrail logs.<br/>- catalog\_encryption.key\_access\_mode: service\_role (one Glue role uses the key) or per\_caller<br/>  (every caller needs key permissions and appears in key-use audit records).<br/>- catalog\_encryption.kms\_key\_arn: an existing catalog-metadata key. Empty creates a dedicated key.<br/>  It must never be the platform key or a tenant key.<br/>- catalog\_encryption.key\_deletion\_principal\_arns: break-glass principals that may schedule<br/>  deletion of, or disable, the catalog key. Empty makes the protection absolute.<br/>- catalog\_encryption.connection\_writer\_arns: roles that create or update Glue connections with<br/>  passwords. The catalog key encrypts connection passwords, so they get kms:Encrypt on it through<br/>  Glue only (in both key-access modes); they need kms:Encrypt in IAM too.<br/>- catalog\_resource\_policy: optional Glue resource policy; only RAM sharing plus Deny statements.<br/>- permissions\_boundary\_arn: boundary for the module-created Lake Formation and Glue roles.<br/>- s3tables\_catalog.allow\_full\_table\_external\_data\_access (default true): set on s3tablescatalog<br/>  when the owner creates it, which happens only when it is missing; an existing catalog is never<br/>  changed or deleted. True lets third-party engines get credentials without session tags when<br/>  the caller has full table access.<br/>- identity\_center: connect Lake Formation to an existing IAM Identity Center instance<br/>  (instance\_arn, required when enabled), so data permissions can be granted to Identity Center<br/>  users and groups and trusted identity propagation works. Turning it off deletes the<br/>  integration: grants to Identity Center users and groups stop working. | <pre>object({<br/>    owner                 = optional(bool)<br/>    cross_account_version = optional(number, 4)<br/>    data_lake = optional(object({<br/>      allow_external_data_filtering         = optional(bool, false)<br/>      external_data_filtering_allow_list    = optional(list(string), [])<br/>      authorized_session_tag_values         = optional(list(string), [])<br/>      allow_full_table_external_data_access = optional(bool, false)<br/>      trusted_resource_owners               = optional(list(string), [])<br/>    }), {})<br/>    catalog_encryption = optional(object({<br/>      key_access_mode             = optional(string, "service_role")<br/>      kms_key_arn                 = optional(string, "")<br/>      additional_key_user_arns    = optional(list(string), [])<br/>      key_deletion_principal_arns = optional(list(string), [])<br/>      connection_writer_arns      = optional(list(string), [])<br/>    }), {})<br/>    catalog_resource_policy = optional(object({<br/>      enabled           = optional(bool, false)<br/>      deny_policy_jsons = optional(list(string), [])<br/>    }), {})<br/>    permissions_boundary_arn = optional(string, "")<br/>    s3tables_catalog = optional(object({<br/>      allow_full_table_external_data_access = optional(bool, true)<br/>    }), {})<br/>    identity_center = optional(object({<br/>      enabled      = optional(bool, false)<br/>      instance_arn = optional(string, "")<br/>    }), {})<br/>  })</pre> | `{}` | no |
 | <a name="input_alarms_config"></a> [alarms\_config](#input\_alarms\_config) | Configuration object for metric alarms and notifications | <pre>object({<br/>    enabled                 = bool<br/>    create_sns_topic        = bool<br/>    sns_topic_arn           = string<br/>    scanned_bytes_threshold = optional(number)<br/>  })</pre> | <pre>{<br/>  "create_sns_topic": true,<br/>  "enabled": false,<br/>  "sns_topic_arn": ""<br/>}</pre> | no |
 | <a name="input_catalog_integration_config"></a> [catalog\_integration\_config](#input\_catalog\_integration\_config) | Account-level Lake Formation integration for S3 Tables. Exactly one deployment per account and Region sets enabled = true; secondary deployments pass the owner's data access role ARN. | <pre>object({<br/>    enabled              = bool<br/>    data_access_role_arn = string<br/>  })</pre> | <pre>{<br/>  "data_access_role_arn": "",<br/>  "enabled": true<br/>}</pre> | no |
@@ -748,16 +1001,20 @@ Live `verify-*` targets never run from `make validate` or `make test`. Sandbox r
 | <a name="input_storage_config"></a> [storage\_config](#input\_storage\_config) | Table storage settings. Null values use the environment default. | <pre>object({<br/>    table_storage_class = optional(string)<br/>  })</pre> | `{}` | no |
 | <a name="input_studio_config"></a> [studio\_config](#input\_studio\_config) | SageMaker Unified Studio support. When enabled, integration\_principal\_arns (the blueprint provisioning role AmazonSageMakerProvisioning-<account>, the domain manage-access role AmazonSageMakerManageAccess-<region>-<domain\_id>, and, for IAM-based domains, the domain execution role) become Lake Formation data-lake admins so the studio can fulfill subscriptions. The module creates no studio resources. | <pre>object({<br/>    enabled                    = optional(bool, false)<br/>    integration_principal_arns = optional(list(string), [])<br/>  })</pre> | `{}` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags/labels to apply to all resources (usually generated by terraform-external-context). | `map(string)` | `{}` | no |
-| <a name="input_tenants"></a> [tenants](#input\_tenants) | Tenants to provision with the platform, keyed by tenant name. Each entry is applied through modules/tenant. | <pre>map(object({<br/>    owner                 = string<br/>    sensitivity           = string<br/>    regulations           = optional(set(string), [])<br/>    domain                = optional(string)<br/>    zones                 = optional(list(string))<br/>    compliance_frameworks = optional(set(string), [])<br/>    stewards              = optional(list(string), [])<br/>    writers = optional(map(object({<br/>      principal_arn = string<br/>      zones         = optional(list(string))<br/>    })), {})<br/>    readers = optional(map(object({<br/>      principal_arn      = string<br/>      zones              = optional(list(string))<br/>      sensitivity_values = list(string)<br/>      regulations        = optional(set(string), [])<br/>      domains            = optional(list(string))<br/>    })), {})<br/>    metadata_readers = optional(map(object({<br/>      principal_arn = string<br/>      zones         = optional(list(string))<br/>    })), {})<br/>    metadata_writers = optional(map(object({<br/>      principal_arn = string<br/>      zones         = optional(list(string))<br/>    })), {})<br/>    row_filters = optional(map(object({<br/>      reader                = string<br/>      zone                  = string<br/>      table                 = string<br/>      row_filter_expression = string<br/>      column_names          = optional(list(string))<br/>    })), {})<br/>    bytes_scanned_cutoff_per_query = optional(number)<br/>    scanned_bytes_alarm_threshold  = optional(number)<br/>    dedicated_storage              = optional(bool, false)<br/>    dml_workgroup_enabled          = optional(bool)<br/>    shares = optional(map(object({<br/>      account_id              = string<br/>      zones                   = optional(list(string), ["consumption"])<br/>      sensitivity_values      = list(string)<br/>      regulations             = optional(set(string), [])<br/>      domains                 = optional(list(string))<br/>      compliance_acknowledged = optional(bool, false)<br/>    })), {})<br/>  }))</pre> | `{}` | no |
+| <a name="input_tenants"></a> [tenants](#input\_tenants) | Tenants to provision with the platform, keyed by tenant name. Each entry is applied through modules/tenant. attribute\_mappings map identity session tags to label values for attribute-based access (spec 004); generated mappings come through abac\_attribute\_mappings. | <pre>map(object({<br/>    owner                 = string<br/>    sensitivity           = string<br/>    regulations           = optional(set(string), [])<br/>    domain                = optional(string)<br/>    zones                 = optional(list(string))<br/>    compliance_frameworks = optional(set(string), [])<br/>    stewards              = optional(list(string), [])<br/>    writers = optional(map(object({<br/>      principal_arn = string<br/>      zones         = optional(list(string))<br/>    })), {})<br/>    readers = optional(map(object({<br/>      principal_arn      = string<br/>      zones              = optional(list(string))<br/>      sensitivity_values = list(string)<br/>      regulations        = optional(set(string), [])<br/>      domains            = optional(list(string))<br/>    })), {})<br/>    metadata_readers = optional(map(object({<br/>      principal_arn = string<br/>      zones         = optional(list(string))<br/>    })), {})<br/>    metadata_writers = optional(map(object({<br/>      principal_arn = string<br/>      zones         = optional(list(string))<br/>    })), {})<br/>    row_filters = optional(map(object({<br/>      reader                = string<br/>      zone                  = string<br/>      table                 = string<br/>      row_filter_expression = string<br/>      column_names          = optional(list(string))<br/>    })), {})<br/>    bytes_scanned_cutoff_per_query = optional(number)<br/>    scanned_bytes_alarm_threshold  = optional(number)<br/>    dedicated_storage              = optional(bool, false)<br/>    dml_workgroup_enabled          = optional(bool)<br/>    shares = optional(map(object({<br/>      account_id              = string<br/>      zones                   = optional(list(string), ["consumption"])<br/>      sensitivity_values      = list(string)<br/>      regulations             = optional(set(string), [])<br/>      domains                 = optional(list(string))<br/>      compliance_acknowledged = optional(bool, false)<br/>    })), {})<br/>    # Attribute mappings (spec 004): session tag values that select label values. The tenant<br/>    # module validates them (FR-004).<br/>    attribute_mappings = optional(map(object({<br/>      session_tag_key      = string<br/>      label                = string<br/>      values               = map(list(string))<br/>      zones                = optional(list(string))<br/>      eligible_principals  = list(string)<br/>      method               = optional(string, "native_grant")<br/>      sensitivity_values   = optional(list(string))<br/>      regulations          = optional(set(string), [])<br/>      domains              = optional(list(string))<br/>      trusted_tag_sources  = optional(list(string), [])<br/>      require_session_tags = optional(map(list(string)), {})<br/>      access               = optional(string, "read")<br/>      row_filter = optional(object({<br/>        expression = string<br/>        columns    = map(string)<br/>      }))<br/>    })), {})<br/>  }))</pre> | `{}` | no |
 | <a name="input_zones_config"></a> [zones\_config](#input\_zones\_config) | Data zones shared by the platform. Each zone becomes an S3 table bucket named <name\_prefix>-<zone>. | <pre>object({<br/>    zones = list(string)<br/>  })</pre> | <pre>{<br/>  "zones": [<br/>    "raw",<br/>    "curated",<br/>    "consumption"<br/>  ]<br/>}</pre> | no |
 
 ## Outputs
 
 | Name | Description |
 | ---- | ----------- |
+| <a name="output_abac_eligibility_tags"></a> [abac\_eligibility\_tags](#output\_abac\_eligibility\_tags) | IAM tag ({ key, value }) each tenant's native\_grant eligible principals must carry (FR-007), keyed by tenant. Empty when enabled = false. |
+| <a name="output_abac_reconciler_role_arns"></a> [abac\_reconciler\_role\_arns](#output\_abac\_reconciler\_role\_arns) | Reconciler roles the deployment adds to Lake Formation read-only admins. Where another deployment owns the account settings, add these to its governance\_config.read\_only\_admin\_principal\_arns. |
+| <a name="output_abac_trust_statements"></a> [abac\_trust\_statements](#output\_abac\_trust\_statements) | Recommended trust-policy statements per eligible principal ARN (FR-013), keyed by tenant: a JSON array to append to the principal's trust policy. Empty when enabled = false. |
 | <a name="output_account_settings_owner"></a> [account\_settings\_owner](#output\_account\_settings\_owner) | Whether this deployment owns the account- and Region-wide Lake Formation and Glue Data Catalog settings. |
 | <a name="output_alarm_sns_topic_arn"></a> [alarm\_sns\_topic\_arn](#output\_alarm\_sns\_topic\_arn) | ARN of the SNS topic used for alarm notifications |
 | <a name="output_alarm_sns_topic_name"></a> [alarm\_sns\_topic\_name](#output\_alarm\_sns\_topic\_name) | Name of the SNS topic used for alarm notifications |
+| <a name="output_attribute_mappings"></a> [attribute\_mappings](#output\_attribute\_mappings) | Access review of each platform-applied tenant's attribute mappings (FR-016), keyed by tenant, then mapping. Empty when enabled = false. |
 | <a name="output_catalog_encryption_mode"></a> [catalog\_encryption\_mode](#output\_catalog\_encryption\_mode) | Glue Data Catalog encryption mode set by this deployment (SSE-KMS-WITH-SERVICE-ROLE or SSE-KMS). Empty when it does not own the account settings. |
 | <a name="output_catalog_encryption_role_arn"></a> [catalog\_encryption\_role\_arn](#output\_catalog\_encryption\_role\_arn) | ARN of the Glue catalog-encryption role. Empty when this deployment does not own the account settings or uses per\_caller mode. |
 | <a name="output_catalog_kms_key_arn"></a> [catalog\_kms\_key\_arn](#output\_catalog\_kms\_key\_arn) | ARN of the dedicated Glue Data Catalog metadata key, created by this deployment or supplied. Empty when this deployment does not own the account settings. |

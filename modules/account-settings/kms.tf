@@ -147,6 +147,38 @@ data "aws_iam_policy_document" "required_catalog_key_statements" {
     }
   }
 
+  # Roles created after the key (ABAC attribute roles), matched by name: a key policy cannot name a
+  # principal that does not exist yet
+  dynamic "statement" {
+    for_each = !local.service_role_mode && length(var.key_user_arn_patterns) > 0 ? [1] : []
+    content {
+      sid    = "AllowCatalogKeyUserPatterns"
+      effect = "Allow"
+      principals {
+        type        = "AWS"
+        identifiers = ["arn:${var.partition}:iam::${var.account_id}:root"]
+      }
+      actions = [
+        "kms:CreateGrant",
+        "kms:Decrypt",
+        "kms:DescribeKey",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+      ]
+      resources = ["*"]
+      condition {
+        test     = "ArnLike"
+        variable = "aws:PrincipalArn"
+        values   = var.key_user_arn_patterns
+      }
+      condition {
+        test     = "StringEquals"
+        variable = "kms:EncryptionContext:glue_catalog_id"
+        values   = [var.account_id]
+      }
+    }
+  }
+
   # Glue encrypts connection passwords with the caller's own kms:Encrypt (CreateConnection and
   # UpdateConnection), in both key-access modes. Delegated by exact principal ARN, so a retired
   # writer role never invalidates the policy, and only through Glue.

@@ -96,3 +96,14 @@ variable "athena_workgroup_count" {
     error_message = "Athena workgroup count must be zero or positive."
   }
 }
+
+variable "abac_reconciler_count" {
+  description = "Number of ABAC reconciler functions (spec 004 native_grant method) to include in cost estimation"
+  type        = number
+  default     = 0
+
+  validation {
+    condition     = var.abac_reconciler_count >= 0
+    error_message = "ABAC reconciler count must be zero or positive."
+  }
+}

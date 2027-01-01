@@ -44,7 +44,7 @@ func (r *Runner) cols(table string) ([]ops.Col, error) {
 	return out, nil
 }
 
-func (r *Runner) dispatch(ctx context.Context, pc *ops.Clients, inst matrix.Instance, t manifest.Target) (ops.Result, Observation) {
+func (r *Runner) dispatch(ctx context.Context, pc *ops.Clients, cfg aws.Config, inst matrix.Instance, t manifest.Target) (ops.Result, Observation) {
 	c := inst.Case
 	exists := classify.Exists{Resource: t.Exists, Column: true}
 	salt := inst.Persona.Key + "/" + string(inst.Style) + "/" + c.ID
@@ -53,6 +53,9 @@ func (r *Runner) dispatch(ctx context.Context, pc *ops.Clients, inst matrix.Inst
 		return ops.Result{Outcome: classify.Error, Evidence: classify.Evidence{Message: err.Error()}}
 	}
 
+	if c.Op.IsAbac() {
+		return r.dispatchAbac(ctx, pc, cfg, inst, t), obs
+	}
 	switch c.Op {
 	case matrix.ListCatalogs:
 		obs.Name = t.AthenaCatalog()[strings.Index(t.AthenaCatalog(), "/")+1:]

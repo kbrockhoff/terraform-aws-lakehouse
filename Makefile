@@ -1,7 +1,7 @@
 # Terraform Brockhoff Module Makefile
 # Optimized for AI agents to reduce LLM calls and token usage
 
-.PHONY: help validate test clean format docs all status pre-commit lint check security-scan plan-examples destroy-examples test-providers test-defaults test-complete test-enabled-false test-tenancy test-account-settings test-standalone test-deployer test-secondary test-validation test-verify test-verify-fixture lint-verify verify-dist verify-build verify-new-run verify-consumer-admin verify-upgrade verify-upgrade-check verify-init verify-up verify-seed verify-run verify-apply verify-down verify-full verify-detect verify-cleanup verify-probe verify-probe-audit
+.PHONY: help validate test clean format docs all status pre-commit lint check security-scan plan-examples destroy-examples test-providers test-defaults test-complete test-enabled-false test-tenancy test-account-settings test-abac test-standalone test-deployer test-secondary test-validation test-verify test-verify-fixture lint-verify lint-reconciler test-abac-reconciler verify-dist verify-build verify-new-run verify-consumer-admin verify-upgrade verify-upgrade-check verify-init verify-up verify-seed verify-run verify-apply verify-down verify-abac-teardown-check verify-full verify-detect verify-cleanup verify-probe verify-probe-audit
 
 # Default target
 .DEFAULT_GOAL := help
@@ -84,6 +84,16 @@ lint: ## Run TFLint on all Terraform files, ShellCheck on scripts/, and gosec on
 		echo "$(YELLOW)⚠ ShellCheck not installed, skipping...$(RESET)"; \
 	fi
 	@$(MAKE) -s lint-verify
+	@$(MAKE) -s lint-reconciler
+
+# bandit runs pinned through uvx, so it can never be skipped as not installed
+BANDIT_VERSION := 1.8.6
+
+lint-reconciler: ## Run bandit on the ABAC reconciler
+	@echo "$(CYAN)Running bandit $(BANDIT_VERSION) on modules/abac-reconciler/src...$(RESET)"
+	@command -v uvx >/dev/null 2>&1 || { echo "$(RED)✗ uvx is required for bandit: install uv (brew install uv)$(RESET)"; exit 1; }
+	@uvx --quiet bandit==$(BANDIT_VERSION) -q -r modules/abac-reconciler/src -x modules/abac-reconciler/src/test_reconciler.py || { echo "$(RED)✗ bandit found issues$(RESET)"; exit 1; }
+	@echo "$(GREEN)✓ bandit passed$(RESET)"
 
 # gosec runs pinned through go run, so it needs only Go and can never be skipped as not installed.
 # Every finding fails; a suppression needs a #nosec comment with a justification.
@@ -123,7 +133,13 @@ test-providers: ## Fill the provider cache and lock files that tests install fro
 	@printf 'provider_installation {\n  filesystem_mirror {\n    path = "%s"\n  }\n}\n' "$(TF_TEST_CACHE)/providers" > $(TF_TEST_CACHE)/mirror.tfrc
 	@echo "$(GREEN)✓ Provider cache ready$(RESET)"
 
-test: check-aws test-providers ## Run all tests
+# -I keeps the user site and current directory off sys.path; discover adds the test directory itself
+test-abac-reconciler: ## Run the ABAC reconciler unit tests (offline, standard library only)
+	@command -v python3 >/dev/null 2>&1 || { echo "$(RED)✗ python3 is required for the reconciler tests$(RESET)"; exit 1; }
+	@cd modules/abac-reconciler/src && python3 -I -m unittest discover -v -s . -p 'test_reconciler.py' || { echo "$(RED)✗ Reconciler tests failed$(RESET)"; exit 1; }
+	@echo "$(GREEN)✓ Reconciler tests passed$(RESET)"
+
+test: check-aws test-providers test-abac-reconciler ## Run all tests
 	@echo "$(CYAN)Running tests...$(RESET)"
 	@cd test && go mod tidy
 	@cd test && $(TF_TEST_ENV) go test -v -timeout 30m -parallel 4
@@ -153,6 +169,11 @@ test-account-settings: check-aws test-providers ## Run only account settings and
 	@echo "$(CYAN)Running account settings and sharing tests...$(RESET)"
 	@cd test && $(TF_TEST_ENV) go test -v -timeout 45m -run 'TestOwner|TestDataLake|TestCatalog|TestKey|TestIdentityCenter|TestEphemeral|TestNoCatalog|TestShare|TestNoConsumer|TestRemoving|TestDesignatedTenantShare|TestStandaloneTenantRejectsUnapprovedShare'
 	@echo "$(GREEN)✓ test-account-settings passed$(RESET)"
+
+test-abac: check-aws test-providers ## Run only attribute-based access contract tests (spec 004, plan only)
+	@echo "$(CYAN)Running ABAC contract tests...$(RESET)"
+	@cd test && $(TF_TEST_ENV) go test -v -timeout 45m -parallel 4 -run 'TestAbac'
+	@echo "$(GREEN)✓ ABAC tests passed$(RESET)"
 
 test-standalone: check-aws test-providers ## Run only standalone tenant tests
 	@echo "$(CYAN)Running standalone tenant tests...$(RESET)"
@@ -271,11 +292,19 @@ verify-down: check-aws verify-build verify-init ## Destroy the fixture, sweep le
 	@$(LFVERIFY) check-target --run-id $(RUN_ID) --out $(VERIFY_OUT) || { echo "$(RED)✗ Not tearing down run $(RUN_ID) with these credentials$(RESET)"; exit 1; }
 	@# Stage 1 removes the table-level labels, grants, and filters while their tables exist; then
 	@# the seeded tables are dropped, because namespaces holding tables cannot be destroyed
+	@rm -f $(VERIFY_OUT)/.abac-teardown-failed
 	@$(VERIFY_TF) apply -input=false -auto-approve $(VERIFY_VARS) -var stage=1 || echo "$(YELLOW)⚠ stage 1 apply failed; continuing teardown$(RESET)"
+	@# Stage 1 also removes the ABAC mappings; the reconciler must have revoked its grants. A
+	@# failure is recorded and teardown goes on, so nothing is left behind (spec 004 FR-018)
+	@$(MAKE) -s verify-abac-teardown-check RUN_ID=$(RUN_ID) || touch $(VERIFY_OUT)/.abac-teardown-failed
 	@$(LFVERIFY) cleanup --tables-only --run-id $(RUN_ID) --out $(VERIFY_OUT)
 	@$(VERIFY_TF) destroy -input=false -auto-approve $(VERIFY_VARS) -var stage=2 || echo "$(YELLOW)⚠ terraform destroy failed; cleanup sweeps by prefix$(RESET)"
 	@$(LFVERIFY) cleanup --run-id $(RUN_ID) --out $(VERIFY_OUT)
+	@test ! -f $(VERIFY_OUT)/.abac-teardown-failed || { echo "$(RED)✗ conditioned ABAC grants survived the mappings' removal (FR-018); run $(RUN_ID) is torn down$(RESET)"; exit 1; }
 	@echo "$(GREEN)✓ Run $(RUN_ID) torn down$(RESET)"
+
+verify-abac-teardown-check: verify-build ## Fail if conditioned ABAC grants remain on the run's catalogs (RUN_ID=...; after the mappings are removed)
+	@$(LFVERIFY) abac-teardown-check --manifest $(VERIFY_MANIFEST)
 
 verify-full: check-aws ## Full mode: new run, deploy, seed, run, and always tear down
 	@$(MAKE) -s verify-new-run

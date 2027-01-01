@@ -69,27 +69,46 @@ func (s *Seeder) Seed(ctx context.Context) error {
 	}
 	ctx = utils.WithAwsConfig(ctx, &s.Cfg)
 	catalogs := map[string]*rest.Catalog{}
-	keys := make([]string, 0)
+	catalog := func(ns manifest.Namespace) (*rest.Catalog, error) {
+		if cat, ok := catalogs[ns.TableBucketARN]; ok {
+			return cat, nil
+		}
+		c, err := rest.NewCatalog(ctx, "s3tables", "https://s3tables."+s.Cfg.Region+".amazonaws.com/iceberg",
+			rest.WithSigV4RegionSvc(s.Cfg.Region, "s3tables"),
+			rest.WithWarehouseLocation(ns.TableBucketARN),
+			rest.WithAwsConfig(s.Cfg),
+		)
+		if err != nil {
+			return nil, fmt.Errorf("iceberg REST catalog for %s: %w", ns.TableBucketARN, err)
+		}
+		catalogs[ns.TableBucketARN] = c
+		return c, nil
+	}
 	all := s.Manifest.AllNamespaces()
+	// Every namespace of both styles gets the three base tables; the ABAC tables (spec 004) go only
+	// where the manifest places them
+	plan := map[string][]string{}
 	for k := range all {
+		plan[k] = []string{"orders", "customers", "scratch"}
+	}
+	for k, tables := range s.Manifest.AbacNamespaceTables() {
+		if _, ok := all[k]; !ok {
+			return fmt.Errorf("ABAC tables are placed in %s, which is not a fixture namespace", k)
+		}
+		plan[k] = append(plan[k], tables...)
+	}
+	keys := make([]string, 0, len(plan))
+	for k := range plan {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
 		ns := all[k]
-		cat, ok := catalogs[ns.TableBucketARN]
-		if !ok {
-			c, err := rest.NewCatalog(ctx, "s3tables", "https://s3tables."+s.Cfg.Region+".amazonaws.com/iceberg",
-				rest.WithSigV4RegionSvc(s.Cfg.Region, "s3tables"),
-				rest.WithWarehouseLocation(ns.TableBucketARN),
-				rest.WithAwsConfig(s.Cfg),
-			)
-			if err != nil {
-				return fmt.Errorf("iceberg REST catalog for %s: %w", ns.TableBucketARN, err)
-			}
-			catalogs[ns.TableBucketARN], cat = c, c
+		cat, err := catalog(ns)
+		if err != nil {
+			return err
 		}
-		for _, name := range []string{"orders", "customers", "scratch"} {
+		for _, name := range plan[k] {
 			if err := s.seedTable(ctx, cat, k, ns, name); err != nil {
 				return err
 			}

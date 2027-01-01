@@ -3,6 +3,7 @@ package manifest
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/kbrockhoff/terraform-aws-lakehouse/verify/internal/matrix"
@@ -172,5 +173,42 @@ personas:
 				}
 			}
 		}
+	}
+}
+
+// TestAbacManifest: the spec 004 block decodes, places tables, and resolves role references
+func TestAbacManifest(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/manifest.json"
+	body := `{"run_id":"abc123","personas":{"abac_ar":"arn:aws:iam::1:role/ar"},
+	  "tables":{"fin_orders":{"columns":[{"name":"order_id","type":"bigint"}],"rows":20,"regulated_column":"gdpr_note","domain":"finance"}},
+	  "abac":{"tenant":"alpha","tables":{"alpha/curated":["fin_orders"]},
+	    "attribute_roles":{"dept_ar/finance":"arn:aws:iam::1:role/lakehouse/abac/fin"},
+	    "reconciler_function_arn":"arn:aws:lambda:us-east-1:1:function:r",
+	    "mappings":{"dept_ng":{"method":"native_grant","session_tag_key":"Department","values":{"Finance":["finance"]},"zones":["curated"],"access":"read","require_session_tags":{"Employment":["Employee"]}}},
+	    "tag_keys":{"domain":"lfv-domain","regulation":"lfv-reg-gdpr"}}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Tables["fin_orders"].Domain != "finance" || *m.Tables["fin_orders"].RegulatedColumn != "gdpr_note" {
+		t.Errorf("table: %+v", m.Tables["fin_orders"])
+	}
+	if got := m.AbacNamespaceTables(); len(got["label:alpha/curated"]) != 1 {
+		t.Errorf("placements: %v", got)
+	}
+	if m.Abac.Mappings["dept_ng"].RequireSessionTags["Employment"][0] != "Employee" || m.Abac.TagKeys.Domain != "lfv-domain" {
+		t.Errorf("mappings: %+v", m.Abac)
+	}
+	for ref, want := range map[string]string{"dept_ar/finance": "arn:aws:iam::1:role/lakehouse/abac/fin", "abac_ar": "arn:aws:iam::1:role/ar"} {
+		if got, err := m.RoleARN(ref); err != nil || got != want {
+			t.Errorf("%s: %s %v", ref, got, err)
+		}
+	}
+	if _, err := m.RoleARN("dept_ar/marketing"); err == nil || !strings.Contains(err.Error(), "stage 2") {
+		t.Errorf("an unknown attribute role must say stage 2 creates them: %v", err)
 	}
 }

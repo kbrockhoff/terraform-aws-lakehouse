@@ -206,3 +206,39 @@ func tenantOf(addr string) string {
 	}
 	return ""
 }
+
+// policyDocStatements returns the statement blocks of every aws_iam_policy_document in the plan,
+// keyed by address: deferred reads (Change.After) and documents already read during planning
+// (prior state).
+func policyDocStatements(plan *terraform.PlanStruct) map[string][]map[string]interface{} {
+	out := map[string][]map[string]interface{}{}
+	add := func(addr string, attrs map[string]interface{}) {
+		for _, s := range list(attrs["statement"]) {
+			if sm, ok := s.(map[string]interface{}); ok {
+				out[addr] = append(out[addr], sm)
+			}
+		}
+	}
+	for addr, rc := range plan.ResourceChangesMap {
+		if rc.Mode == tfjson.DataResourceMode && rc.Type == "aws_iam_policy_document" {
+			add(addr, after(rc))
+		}
+	}
+	if plan.RawPlan.PriorState != nil && plan.RawPlan.PriorState.Values != nil {
+		var walk func(m *tfjson.StateModule)
+		walk = func(m *tfjson.StateModule) {
+			for _, r := range m.Resources {
+				if r.Mode == tfjson.DataResourceMode && r.Type == "aws_iam_policy_document" {
+					if _, deferred := out[r.Address]; !deferred {
+						add(r.Address, r.AttributeValues)
+					}
+				}
+			}
+			for _, c := range m.ChildModules {
+				walk(c)
+			}
+		}
+		walk(plan.RawPlan.PriorState.Values.RootModule)
+	}
+	return out
+}

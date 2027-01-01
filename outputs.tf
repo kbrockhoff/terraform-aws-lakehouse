@@ -108,6 +108,30 @@ output "tenants" {
 }
 
 # ----
+# Attribute-based access (spec 004)
+# ----
+
+output "attribute_mappings" {
+  description = "Access review of each platform-applied tenant's attribute mappings (FR-016), keyed by tenant, then mapping. Empty when enabled = false."
+  value       = { for t, m in module.tenant : t => m.attribute_mappings }
+}
+
+output "abac_trust_statements" {
+  description = "Recommended trust-policy statements per eligible principal ARN (FR-013), keyed by tenant: a JSON array to append to the principal's trust policy. Empty when enabled = false."
+  value       = { for t, m in module.tenant : t => m.abac_trust_statements }
+}
+
+output "abac_eligibility_tags" {
+  description = "IAM tag ({ key, value }) each tenant's native_grant eligible principals must carry (FR-007), keyed by tenant. Empty when enabled = false."
+  value       = { for t, m in module.tenant : t => m.abac_eligibility_tag }
+}
+
+output "abac_reconciler_role_arns" {
+  description = "Reconciler roles the deployment adds to Lake Formation read-only admins. Where another deployment owns the account settings, add these to its governance_config.read_only_admin_principal_arns."
+  value       = var.enabled ? local.abac_reconciler_role_arns : []
+}
+
+# ----
 # Encryption
 # ----
 
@@ -134,6 +158,13 @@ output "required_kms_key_policy_json" {
 output "catalog_kms_key_arn" {
   description = "ARN of the dedicated Glue Data Catalog metadata key, created by this deployment or supplied. Empty when this deployment does not own the account settings."
   value       = var.enabled && local.settings_owner ? module.account_settings[0].catalog_kms_key_arn : ""
+
+  # A supplied catalog key must not be a designated tenant's key (FR-009). The platform key is
+  # checked inside modules/account-settings.
+  precondition {
+    condition     = !(var.enabled && local.settings_owner && local.supplied_catalog_kms_key_arn != "") || !contains([for t in values(module.tenant) : t.kms_key_arn], local.supplied_catalog_kms_key_arn)
+    error_message = "account_settings_config.catalog_encryption.kms_key_arn is a tenant key. The catalog needs a dedicated key."
+  }
 }
 
 output "required_catalog_kms_key_policy_json" {

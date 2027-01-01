@@ -269,5 +269,11 @@ queries only read. Any other event fails the audit.
 - It checks only the resources and personas named in your matrix.
 - It reads only through Athena; other query engines are not checked.
 - It does not check cross-account or cross-Region sharing.
+- It does not check attribute-based access (session-tag mappings, spec 004). A probe matrix that
+  uses the ABAC fields (`via`, `session_tags`, `attribute_role`) or operations
+  (`assume_attribute_role`, `invoke_reconciler_wait`, `audit_lookup`, `abac_equivalence`,
+  `abac_latency`) is rejected: those cases need sessions tagged by a simulated identity provider,
+  which only full mode deploys. Each persona in probe mode assumes its role without session tags,
+  so a persona whose access comes only from attribute mappings reads nothing.
 - Full mode, which deploys a test fixture and attempts every operation, needs a checkout of the
   repository and an allow-listed sandbox account. See `verify/README.md` in the repository.

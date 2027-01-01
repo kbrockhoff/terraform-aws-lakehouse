@@ -70,10 +70,82 @@ func TestFullMatrixCoverage(t *testing.T) {
 	if consumer < 0 || m.Personas[consumer].Requires != Consumer || !positive[key{"consumer", Label}] || !negative[key{"consumer", Label}] {
 		t.Error("consumer needs requires: consumer and label-style positive and negative cases")
 	}
+	abac := []string{"abac_idp", "abac_ar", "abac_ng", "abac_other"}
 	for _, p := range m.Personas {
-		if !slices.Contains(personas, p.Key) && p.Key != "bypass" && p.Key != "consumer" {
+		if !slices.Contains(personas, p.Key) && !slices.Contains(abac, p.Key) && p.Key != "bypass" && p.Key != "consumer" {
 			t.Errorf("unexpected persona %s; personas must exist in the fixture manifest", p.Key)
 		}
+	}
+}
+
+// TestFullMatrixAbacCoverage guards spec 004 FR-017: each of the nine cases runs for both methods,
+// with the equivalence, re-derivation, audit, latency, required-tag, row-filter, and
+// describe-only cases (T052, T072, T079).
+func TestFullMatrixAbacCoverage(t *testing.T) {
+	m, err := Load("../../matrix/full.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]Case{}
+	ops := map[Op]bool{}
+	for _, p := range m.Personas {
+		for _, c := range p.Cases {
+			ids[c.ID] = c
+			ops[c.Op] = true
+		}
+	}
+	for _, method := range []string{"ar", "ng"} {
+		for _, suffix := range []string{
+			"finance-reads", "finance-no-operations", "finance-no-marketing", "finance-lists-no-operations", // 1
+			"finops-finance", "finops-no-marketing", // 2
+			"tag-unmapped-before", "tag-unmapped-after", "tag-switch-finance", "tag-switch-finops", "tag-switch-back", // 3
+			"missing-tag", "tag-case", // 4
+			"other-tenant",                                         // 5
+			"restricted-column", "regulated-column", "select-star", // 6
+			"self-tag",                                // 7
+			"insert", "alter", "add-lf-tags", "grant", // 8
+			"audit", "latency",
+		} {
+			id := "abac-" + method + "-" + suffix
+			c, ok := ids[id]
+			if !ok {
+				t.Errorf("missing %s", id)
+				continue
+			}
+			if c.Rule == "" {
+				t.Errorf("%s has no rule", id)
+			}
+		}
+	}
+	for _, id := range []string{
+		"abac-other-native", "abac-other-attribute-role", "abac-other-chained-tag", // 9
+		"abac-equivalence-finance", "abac-equivalence-finops", "abac-ng-rederive",
+		"abac-ng-no-employment", "abac-ng-contractor", "abac-ng-self-tag-employee-id", "abac-ng-self-tag-employment", // T072
+		"abac-idp-eligibility-session-tag", "abac-ng-rows-e1", "abac-ng-rows-no-employee-id", "abac-ng-rows-no-column", // T079
+		"abac-ar-describe-lists", "abac-ar-describe-no-select",
+	} {
+		if _, ok := ids[id]; !ok {
+			t.Errorf("missing %s", id)
+		}
+	}
+	for _, op := range AbacOps {
+		if !ops[op] {
+			t.Errorf("ABAC op %s is not attempted", op)
+		}
+	}
+	// Scenario order is file order: each tag-switch session follows the one before it
+	order := []string{"abac-ng-tag-switch-finance", "abac-ng-tag-switch-finops", "abac-ng-tag-switch-back"}
+	var seen []string
+	for _, inst := range m.Expand() {
+		if slices.Contains(order, inst.ID) {
+			if inst.Case.Phase != Scenario {
+				t.Errorf("%s must run in the scenario phase", inst.ID)
+			}
+			seen = append(seen, inst.ID)
+		}
+	}
+	if !slices.Equal(seen, order) {
+		t.Errorf("tag switch order %v, want %v", seen, order)
 	}
 }
 

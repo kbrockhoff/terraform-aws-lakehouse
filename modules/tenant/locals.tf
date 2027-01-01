@@ -59,11 +59,16 @@ locals {
   }
   # Grants are unioned per principal, so every reader entry of a principal carries the exclusion
   # keys of all row-filtered entries of that principal
-  reader_row_filter_keys = {
-    for k, r in var.tenant.readers : k => [
-      for fr, key in local.row_filter_tag_key : key if var.tenant.readers[fr].principal_arn == r.principal_arn
-    ]
-  }
+  # Attribute roles are never row-filter readers, and no eligible principal is row-filtered
+  # (variables.tf rule 14), so their entries carry no exclusion keys
+  reader_row_filter_keys = merge(
+    {
+      for k, r in var.tenant.readers : k => [
+        for fr, key in local.row_filter_tag_key : key if var.tenant.readers[fr].principal_arn == r.principal_arn
+      ]
+    },
+    { for k in keys(local.abac_role_entries) : "abac/${k}" => [] },
+  )
 
   # Database labels: the tenant's most restrictive values, so unlabeled tables fail closed
   database_labels = merge(
@@ -101,15 +106,29 @@ locals {
       zones         = sort(coalesce(w.zones, tolist(local.zones)))
     }
   }
-  reader_grants = {
+  static_reader_grants = {
     for k, r in var.tenant.readers : k => {
       principal_arn      = r.principal_arn
       zones              = sort(coalesce(r.zones, tolist(local.zones)))
       sensitivity_values = r.sensitivity_values
       regulations        = r.regulations
       domains            = r.domains
+      describe_only      = false
     }
   }
+  # Attribute roles reuse the reader grant resources under "abac/" keys, which come from config,
+  # so for_each stays known at plan. With no mappings the static reader addresses are unchanged.
+  # access = "describe" mappings get DESCRIBE only on tables (T077).
+  reader_grants = merge(local.static_reader_grants, {
+    for k, e in local.abac_role_entries : "abac/${k}" => {
+      principal_arn      = aws_iam_role.abac[k].arn
+      zones              = e.zones
+      sensitivity_values = e.sensitivity_values
+      regulations        = e.regulations
+      domains            = e.domains
+      describe_only      = e.access == "describe"
+    }
+  })
   row_filters = var.tenant.row_filters
 
   # Metadata personas (FR-012): schema access without data. Metadata writers alter and drop only
@@ -139,4 +158,126 @@ locals {
 
   tags      = merge(var.platform.common_tags, var.tags)
   data_tags = merge(local.tags, var.platform.data_tags)
+}
+
+# ----
+# Attribute mappings (spec 004): normalized locals read by every ABAC resource
+# ----
+
+locals {
+  # Configured and generated mappings together; variables.tf validates both and refuses a name in
+  # both maps (FR-001)
+  abac_generated_mappings = try(var.abac_attribute_mappings[var.name], {})
+  abac_all_mappings       = merge(var.tenant.attribute_mappings, local.abac_generated_mappings)
+
+  abac_mappings = {
+    for k, m in local.abac_all_mappings : k => {
+      source               = contains(keys(local.abac_generated_mappings), k) ? "generated" : "configured"
+      session_tag_key      = m.session_tag_key
+      label                = m.label
+      values               = m.values
+      zones                = sort(coalesce(m.zones, tolist(local.zones)))
+      eligible_principals  = sort(distinct(m.eligible_principals))
+      method               = m.method
+      access               = m.access
+      sensitivity_values   = m.label == "sensitivity" ? null : m.sensitivity_values
+      regulations          = m.regulations
+      domains              = m.domains
+      trusted_tag_sources  = m.trusted_tag_sources
+      require_session_tags = m.require_session_tags
+      row_filter           = m.row_filter
+      # The platform LF-tag key the label selects; each regulation has its own key, so null there
+      label_key = (
+        m.label == "domain" ? var.platform.lf_tags.domain.key :
+        m.label == "sensitivity" ? var.platform.lf_tags.sensitivity.key : null
+      )
+      # Session tag keys a row filter reads (${context.iam.<key>}); trust fragments protect them
+      row_filter_keys = m.row_filter == null ? [] : distinct(flatten(regexall("\\$\\{context\\.iam\\.([^}]+)\\}", m.row_filter.expression)))
+    }
+  }
+
+  abac_label_values = { for k, m in local.abac_mappings : k => sort(distinct(flatten(values(m.values)))) }
+
+  # "<mapping>/<label value>" => the tag values whose translation contains that label value
+  abac_tag_values_for = merge([
+    for k, m in local.abac_mappings : {
+      for lv in local.abac_label_values[k] : "${k}/${lv}" => sort([for tv, lvs in m.values : tv if contains(lvs, lv)])
+    }
+  ]...)
+
+  # attribute_role mappings: one role per (mapping, label value), with reader-shaped dimensions
+  abac_role_entries = merge([
+    for k, m in local.abac_mappings : {
+      for lv in local.abac_label_values[k] : "${k}/${lv}" => {
+        mapping              = k
+        label                = m.label
+        label_value          = lv
+        zones                = m.zones
+        access               = m.access
+        tag_key              = m.session_tag_key
+        tag_values           = local.abac_tag_values_for["${k}/${lv}"]
+        require_session_tags = m.require_session_tags
+        eligible_principals  = m.eligible_principals
+        trusted_tag_sources  = m.trusted_tag_sources
+        sensitivity_values   = m.label == "sensitivity" ? [lv] : m.sensitivity_values
+        regulations          = m.label == "regulation" ? setunion(m.regulations, [lv]) : m.regulations
+        domains              = m.label == "domain" ? [lv] : m.domains
+      }
+    } if m.method == "attribute_role"
+  ]...)
+
+  abac_native_mappings = { for k, m in local.abac_mappings : k => m if m.method == "native_grant" }
+  abac_native_enabled  = length(local.abac_native_mappings) > 0
+
+  # Every session tag key the tenant's mappings read: mapped, required, and row-filter keys
+  abac_mapped_tag_keys = sort(distinct(flatten([
+    for m in values(local.abac_mappings) : concat([m.session_tag_key], keys(m.require_session_tags), m.row_filter_keys)
+  ])))
+
+  # Rendered to desired.json for the reconciler (native_grant only). Maps are sorted by key in
+  # jsonencode, so the package hash changes only when the config does. Every tenant zone is listed,
+  # so grants in a zone a mapping drops are still found and revoked (analysis G3).
+  abac_desired_state = {
+    version         = 1
+    tenant          = var.name
+    account_id      = local.account_id
+    name_prefix     = local.name_prefix
+    tenant_tag      = { key = local.tenant_tag_key, value = "member" }
+    eligibility_tag = "lakehouse:abac-eligible:${var.name}"
+    zone_key        = var.platform.lf_tags.zone.key
+    zones           = { for z in local.zones : z => { catalog_id = local.catalog_id[z], database = var.name } }
+    lf_keys = {
+      sensitivity = var.platform.lf_tags.sensitivity.key
+      domain      = var.platform.lf_tags.domain.key
+      regulations = var.platform.lf_tags.regulations
+    }
+    sensitivity_order = var.platform.lf_tags.sensitivity.values
+    mappings = {
+      for k, m in local.abac_native_mappings : k => {
+        session_tag_key      = m.session_tag_key
+        label                = m.label
+        values               = m.values
+        zones                = m.zones
+        eligible_principals  = m.eligible_principals
+        sensitivity_values   = m.sensitivity_values
+        regulations          = sort(tolist(m.regulations))
+        domains              = m.domains
+        require_session_tags = m.require_session_tags
+        row_filter           = m.row_filter
+      }
+    }
+  }
+
+  # Role names fit IAM's 64 characters: names over 55 are cut, and names whose label value changed
+  # in normalization (a_b and a-b both become a-b) get a hash of the entry key, so they stay unique
+  abac_role_base = {
+    for key, e in local.abac_role_entries : key => "${local.name_prefix}-${var.name}-abac-${e.mapping}-${replace(lower(e.label_value), "/[^a-z0-9-]/", "-")}"
+  }
+  abac_role_name = {
+    for key, e in local.abac_role_entries : key => (
+      length(local.abac_role_base[key]) > 55 || replace(lower(e.label_value), "/[^a-z0-9-]/", "-") != e.label_value
+      ? "${substr(local.abac_role_base[key], 0, min(55, length(local.abac_role_base[key])))}-${substr(md5(key), 0, 8)}"
+      : local.abac_role_base[key]
+    )
+  }
 }

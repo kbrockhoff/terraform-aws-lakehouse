@@ -73,6 +73,12 @@ variable "admin_principal_arns" {
   }
 }
 
+variable "principals_ready" {
+  description = "IDs that exist only once every admin and read-only admin principal does, such as an IAM propagation wait for module-created roles. The settings wait for them; Lake Formation rejects a principal that does not exist yet."
+  type        = list(string)
+  default     = []
+}
+
 variable "read_only_admin_principal_arns" {
   description = "Lake Formation read-only admins. Authoritative, like admin_principal_arns."
   type        = list(string)
@@ -172,6 +178,12 @@ variable "key_administrator_arns" {
 
 variable "key_user_arns" {
   description = "Tenant persona ARNs granted catalog key use in per_caller mode."
+  type        = list(string)
+  default     = []
+}
+
+variable "key_user_arn_patterns" {
+  description = "aws:PrincipalArn patterns granted catalog key use in per_caller mode: roles created after the key, such as ABAC attribute roles, which a key policy cannot name before they exist."
   type        = list(string)
   default     = []
 }

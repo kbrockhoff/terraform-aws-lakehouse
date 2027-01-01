@@ -43,8 +43,10 @@ No modules.
 
 | Name | Type |
 | ---- | ---- |
+| [aws_iam_policy.abac](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_policy) | resource |
 | [aws_iam_policy.basic](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_policy) | resource |
 | [aws_iam_policy.lakehouse](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_policy) | resource |
+| [aws_iam_role_policy_attachment.abac](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_role_policy_attachment.basic](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_role_policy_attachment.lakehouse](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 
@@ -56,6 +58,7 @@ No modules.
 | <a name="input_iam_role_arn"></a> [iam\_role\_arn](#input\_iam\_role\_arn) | ARN of the IAM role to attach the policy to | `string` | n/a | yes |
 | <a name="input_name_prefix"></a> [name\_prefix](#input\_name\_prefix) | Organization unique prefix to use for resource names. Recommend including environment and region. e.g. 'prod-usw2'. | `string` | n/a | yes |
 | <a name="input_region"></a> [region](#input\_region) | AWS region | `string` | n/a | yes |
+| <a name="input_abac_enabled"></a> [abac\_enabled](#input\_abac\_enabled) | Add the attribute-based access permissions (spec 004): attribute roles under /lakehouse/abac/ and each tenant's ABAC reconciler (function, role, rules, queue, log group), as a third managed policy. Enable it when any tenant the role deploys has attribute\_mappings. | `bool` | `false` | no |
 | <a name="input_cost_estimation_enabled"></a> [cost\_estimation\_enabled](#input\_cost\_estimation\_enabled) | Allow the AWS Price List API calls used by cost estimation. | `bool` | `true` | no |
 | <a name="input_dns_suffix"></a> [dns\_suffix](#input\_dns\_suffix) | AWS services DNS suffix | `string` | `"amazonaws.com"` | no |
 | <a name="input_enabled"></a> [enabled](#input\_enabled) | Set to false to prevent the module from creating any resources. | `bool` | `true` | no |
@@ -70,7 +73,7 @@ No modules.
 | Name | Description |
 | ---- | ----------- |
 | <a name="output_policy_arn"></a> [policy\_arn](#output\_policy\_arn) | ARN of the IAM policy created for deployment operations |
-| <a name="output_policy_arns"></a> [policy\_arns](#output\_policy\_arns) | ARNs of both managed policies attached to the role |
-| <a name="output_policy_json"></a> [policy\_json](#output\_policy\_json) | Both rendered policy documents merged, for review (the role gets them as two managed policies) |
+| <a name="output_policy_arns"></a> [policy\_arns](#output\_policy\_arns) | ARNs of the managed policies attached to the role (three with abac\_enabled) |
+| <a name="output_policy_json"></a> [policy\_json](#output\_policy\_json) | All rendered policy documents merged, for review (the role gets them as separate managed policies) |
 | <a name="output_policy_name"></a> [policy\_name](#output\_policy\_name) | Name of the IAM policy created for deployment operations |
 <!-- END_TF_DOCS -->    

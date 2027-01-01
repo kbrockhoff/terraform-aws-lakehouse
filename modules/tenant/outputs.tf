@@ -45,7 +45,8 @@ output "kms_key_arn" {
 
 output "persona_policy_json" {
   description = "Least-privilege IAM policy JSON per persona, keyed <steward|writer|reader>/<key>. Attach to the persona roles; the module does not."
-  value       = { for k, d in data.aws_iam_policy_document.persona : k => d.json }
+  # Attribute roles (abac/) are attached by the module itself
+  value = { for k, d in data.aws_iam_policy_document.persona : k => d.json if !startswith(k, "abac/") }
 }
 
 output "monthly_cost_estimate" {
@@ -72,4 +73,44 @@ output "shares" {
   # Consumers create resource links and re-grant from this output, so it is ready only once the
   # producer grants exist
   depends_on = [aws_lakeformation_permissions.share_database, aws_lakeformation_permissions.share_table, aws_lakeformation_permissions.share_tag_describe]
+}
+
+output "attribute_mappings" {
+  description = "Access review of the tenant's attribute mappings (spec 004 FR-016), keyed by mapping: source (configured or generated), session tag key, label, tag value translation, zones, eligible principals, method, required session tags, the static dimensions, the attribute role ARN per label value (attribute_role), and the reconciler function ARN (native_grant)."
+  value = {
+    for k, m in local.abac_mappings : k => {
+      source               = m.source
+      session_tag_key      = m.session_tag_key
+      label                = m.label
+      values               = m.values
+      zones                = m.zones
+      eligible_principals  = m.eligible_principals
+      method               = m.method
+      access               = m.access
+      require_session_tags = m.require_session_tags
+      static = {
+        sensitivity_values = m.sensitivity_values
+        regulations        = sort(tolist(m.regulations))
+        domains            = m.domains
+      }
+      access_roles            = { for rk, r in aws_iam_role.abac : local.abac_role_entries[rk].label_value => r.arn if local.abac_role_entries[rk].mapping == k }
+      reconciler_function_arn = m.method == "native_grant" ? one(module.abac_reconciler[*].function_arn) : null
+    }
+  }
+}
+
+output "abac_trust_statements" {
+  description = <<-EOT
+    Recommended trust-policy statements per eligible principal ARN (FR-013), as a JSON array to append
+    to the principal's trust policy Statement list. Each element has the shape of
+    verify/docs/persona-trust-statement.json ({"Sid", "Effect", "Principal", "Action", "Condition"}):
+    AllowTagSessionFromTrustedSources (only when trusted_tag_sources is set), DenyMappedTagsFromOthers,
+    NonTransitiveMappedTags, and DenyEligibilitySessionTag. The module never changes these principals.
+  EOT
+  value       = { for p, d in data.aws_iam_policy_document.eligible_trust_guidance : p => jsonencode(jsondecode(d.json).Statement) }
+}
+
+output "abac_eligibility_tag" {
+  description = "IAM tag every native_grant eligible principal must carry (FR-007): its owner sets it on the role or user, never as a session tag."
+  value       = local.abac_eligibility_tag
 }

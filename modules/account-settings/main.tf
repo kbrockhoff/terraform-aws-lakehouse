@@ -19,7 +19,9 @@ resource "aws_lakeformation_data_lake_settings" "this" {
   admins = var.admin_principal_arns
 
   # Omitting this would erase any read-only admins configured outside Terraform on every apply
-  read_only_admins = var.read_only_admin_principal_arns
+  # principals_ready only orders the write after module-created principals exist (sandbox run
+  # 6cc59a); the value is always the list itself
+  read_only_admins = length(var.principals_ready) >= 0 ? var.read_only_admin_principal_arns : []
 
   # No create_*_default_permissions blocks: omitting them sends empty lists, which removes the
   # IAM_ALLOWED_PRINCIPALS defaults, so Lake Formation grants are the only access to new

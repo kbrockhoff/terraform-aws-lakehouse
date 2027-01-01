@@ -17,96 +17,119 @@ locals {
       table_storage_class           = var.storage_config.table_storage_class
       writer_drop_enabled           = var.governance_config.writer_drop_enabled
       scanned_bytes_alarm_threshold = var.alarms_config.scanned_bytes_threshold
+      # ABAC (spec 004). No *_config input carries these, so None uses the Baseline values
+      # unless abac_config overrides them (unreferenced_days precedent).
+      abac_session_duration_seconds      = 43200
+      abac_reconciler_log_retention_days = 30
+      abac_reconcile_schedule            = "rate(15 minutes)"
     }
     Ephemeral = {
-      rpo_hours                      = null
-      rto_hours                      = 48
-      monitoring_enabled             = false
-      alarms_enabled                 = false
-      kms_key_deletion_window_days   = 7 # Minimal window for ephemeral environments
-      query_results_expiration_days  = 1
-      bytes_scanned_cutoff_per_query = 10 * 1073741824 # 10 GB
-      unreferenced_days              = 1
-      non_current_days               = 1
-      force_destroy                  = true
-      table_storage_class            = "STANDARD"
-      writer_drop_enabled            = true
-      scanned_bytes_alarm_threshold  = 100 * 1073741824 # 100 GB
+      rpo_hours                          = null
+      rto_hours                          = 48
+      monitoring_enabled                 = false
+      alarms_enabled                     = false
+      kms_key_deletion_window_days       = 7 # Minimal window for ephemeral environments
+      query_results_expiration_days      = 1
+      bytes_scanned_cutoff_per_query     = 10 * 1073741824 # 10 GB
+      unreferenced_days                  = 1
+      non_current_days                   = 1
+      force_destroy                      = true
+      table_storage_class                = "STANDARD"
+      writer_drop_enabled                = true
+      scanned_bytes_alarm_threshold      = 100 * 1073741824 # 100 GB
+      abac_session_duration_seconds      = 43200
+      abac_reconciler_log_retention_days = 30
+      abac_reconcile_schedule            = "rate(15 minutes)"
     }
     Development = {
-      rpo_hours                      = 24
-      rto_hours                      = 48
-      monitoring_enabled             = false
-      alarms_enabled                 = false
-      kms_key_deletion_window_days   = 7 # Short window for development
-      query_results_expiration_days  = 7
-      bytes_scanned_cutoff_per_query = 10 * 1073741824 # 10 GB
-      unreferenced_days              = 3
-      non_current_days               = 7
-      force_destroy                  = false
-      table_storage_class            = "STANDARD"
-      writer_drop_enabled            = true
-      scanned_bytes_alarm_threshold  = 100 * 1073741824 # 100 GB
+      rpo_hours                          = 24
+      rto_hours                          = 48
+      monitoring_enabled                 = false
+      alarms_enabled                     = false
+      kms_key_deletion_window_days       = 7 # Short window for development
+      query_results_expiration_days      = 7
+      bytes_scanned_cutoff_per_query     = 10 * 1073741824 # 10 GB
+      unreferenced_days                  = 3
+      non_current_days                   = 7
+      force_destroy                      = false
+      table_storage_class                = "STANDARD"
+      writer_drop_enabled                = true
+      scanned_bytes_alarm_threshold      = 100 * 1073741824 # 100 GB
+      abac_session_duration_seconds      = 43200
+      abac_reconciler_log_retention_days = 30
+      abac_reconcile_schedule            = "rate(15 minutes)"
     }
     Testing = {
-      rpo_hours                      = 24
-      rto_hours                      = 48
-      monitoring_enabled             = false
-      alarms_enabled                 = false
-      kms_key_deletion_window_days   = 14 # Medium window for testing
-      query_results_expiration_days  = 7
-      bytes_scanned_cutoff_per_query = 10 * 1073741824 # 10 GB
-      unreferenced_days              = 3
-      non_current_days               = 7
-      force_destroy                  = false
-      table_storage_class            = "STANDARD"
-      writer_drop_enabled            = true
-      scanned_bytes_alarm_threshold  = 100 * 1073741824 # 100 GB
+      rpo_hours                          = 24
+      rto_hours                          = 48
+      monitoring_enabled                 = false
+      alarms_enabled                     = false
+      kms_key_deletion_window_days       = 14 # Medium window for testing
+      query_results_expiration_days      = 7
+      bytes_scanned_cutoff_per_query     = 10 * 1073741824 # 10 GB
+      unreferenced_days                  = 3
+      non_current_days                   = 7
+      force_destroy                      = false
+      table_storage_class                = "STANDARD"
+      writer_drop_enabled                = true
+      scanned_bytes_alarm_threshold      = 100 * 1073741824 # 100 GB
+      abac_session_duration_seconds      = 43200
+      abac_reconciler_log_retention_days = 30
+      abac_reconcile_schedule            = "rate(15 minutes)"
     }
     UAT = {
-      rpo_hours                      = 12
-      rto_hours                      = 24
-      monitoring_enabled             = false
-      alarms_enabled                 = false
-      kms_key_deletion_window_days   = 14 # Medium window for UAT
-      query_results_expiration_days  = 30
-      bytes_scanned_cutoff_per_query = 1099511627776 # 1 TB
-      unreferenced_days              = 3
-      non_current_days               = 7
-      force_destroy                  = false
-      table_storage_class            = "INTELLIGENT_TIERING"
-      writer_drop_enabled            = false
-      scanned_bytes_alarm_threshold  = 10 * 1099511627776 # 10 TB
+      rpo_hours                          = 12
+      rto_hours                          = 24
+      monitoring_enabled                 = false
+      alarms_enabled                     = false
+      kms_key_deletion_window_days       = 14 # Medium window for UAT
+      query_results_expiration_days      = 30
+      bytes_scanned_cutoff_per_query     = 1099511627776 # 1 TB
+      unreferenced_days                  = 3
+      non_current_days                   = 7
+      force_destroy                      = false
+      table_storage_class                = "INTELLIGENT_TIERING"
+      writer_drop_enabled                = false
+      scanned_bytes_alarm_threshold      = 10 * 1099511627776 # 10 TB
+      abac_session_duration_seconds      = 3600
+      abac_reconciler_log_retention_days = 365
+      abac_reconcile_schedule            = "rate(15 minutes)"
     }
     Production = {
-      rpo_hours                      = 1
-      rto_hours                      = 4
-      monitoring_enabled             = true
-      alarms_enabled                 = true
-      kms_key_deletion_window_days   = 30 # Maximum window for production
-      query_results_expiration_days  = 30
-      bytes_scanned_cutoff_per_query = 1099511627776 # 1 TB
-      unreferenced_days              = 3
-      non_current_days               = 7
-      force_destroy                  = false
-      table_storage_class            = "INTELLIGENT_TIERING"
-      writer_drop_enabled            = false
-      scanned_bytes_alarm_threshold  = 10 * 1099511627776 # 10 TB
+      rpo_hours                          = 1
+      rto_hours                          = 4
+      monitoring_enabled                 = true
+      alarms_enabled                     = true
+      kms_key_deletion_window_days       = 30 # Maximum window for production
+      query_results_expiration_days      = 30
+      bytes_scanned_cutoff_per_query     = 1099511627776 # 1 TB
+      unreferenced_days                  = 3
+      non_current_days                   = 7
+      force_destroy                      = false
+      table_storage_class                = "INTELLIGENT_TIERING"
+      writer_drop_enabled                = false
+      scanned_bytes_alarm_threshold      = 10 * 1099511627776 # 10 TB
+      abac_session_duration_seconds      = 3600
+      abac_reconciler_log_retention_days = 365
+      abac_reconcile_schedule            = "rate(15 minutes)"
     }
     MissionCritical = {
-      rpo_hours                      = 0.083 # 5 minutes
-      rto_hours                      = 1
-      monitoring_enabled             = true
-      alarms_enabled                 = true
-      kms_key_deletion_window_days   = 30 # Maximum window for mission critical
-      query_results_expiration_days  = 30
-      bytes_scanned_cutoff_per_query = 1099511627776 # 1 TB
-      unreferenced_days              = 3
-      non_current_days               = 7
-      force_destroy                  = false
-      table_storage_class            = "INTELLIGENT_TIERING"
-      writer_drop_enabled            = false
-      scanned_bytes_alarm_threshold  = 10 * 1099511627776 # 10 TB
+      rpo_hours                          = 0.083 # 5 minutes
+      rto_hours                          = 1
+      monitoring_enabled                 = true
+      alarms_enabled                     = true
+      kms_key_deletion_window_days       = 30 # Maximum window for mission critical
+      query_results_expiration_days      = 30
+      bytes_scanned_cutoff_per_query     = 1099511627776 # 1 TB
+      unreferenced_days                  = 3
+      non_current_days                   = 7
+      force_destroy                      = false
+      table_storage_class                = "INTELLIGENT_TIERING"
+      writer_drop_enabled                = false
+      scanned_bytes_alarm_threshold      = 10 * 1099511627776 # 10 TB
+      abac_session_duration_seconds      = 3600
+      abac_reconciler_log_retention_days = 365
+      abac_reconcile_schedule            = "rate(15 minutes)"
     }
   }
 
@@ -120,6 +143,11 @@ locals {
     table_storage_class            = var.storage_config.table_storage_class != null ? var.storage_config.table_storage_class : local.environment_config.table_storage_class
     writer_drop_enabled            = var.governance_config.writer_drop_enabled != null ? var.governance_config.writer_drop_enabled : local.environment_config.writer_drop_enabled
     scanned_bytes_alarm_threshold  = var.alarms_config.scanned_bytes_threshold != null ? var.alarms_config.scanned_bytes_threshold : local.environment_config.scanned_bytes_alarm_threshold
+
+    # ABAC overrides apply under every environment type, None included (spec 004, plan C1)
+    abac_session_duration_seconds      = var.abac_config.session_duration_seconds != null ? var.abac_config.session_duration_seconds : local.environment_config.abac_session_duration_seconds
+    abac_reconciler_log_retention_days = var.abac_config.reconciler_log_retention_days != null ? var.abac_config.reconciler_log_retention_days : local.environment_config.abac_reconciler_log_retention_days
+    abac_reconcile_schedule            = var.abac_config.reconcile_schedule != null ? var.abac_config.reconcile_schedule : local.environment_config.abac_reconcile_schedule
   })
 
   # AWS account, partition, and region info
@@ -227,9 +255,22 @@ locals {
   # account-settings submodule creates it.
   supplied_catalog_kms_key_arn = var.account_settings_config.catalog_encryption.kms_key_arn
 
+  # Reconciler roles of tenants with a native_grant mapping (spec 004). They are Lake Formation
+  # read-only admins, because a non-admin grantor sees no table grants in ListPermissions and could
+  # not find its own marked grants (sandbox S6). Read-only admins cannot grant; the reconciler's
+  # grantable scope stays bounded by its tenant LF-TBAC grants. The names are predictable, so the
+  # settings do not wait on the tenant modules.
+  abac_reconciler_tenants = sort([
+    for t, cfg in var.tenants : t
+    if anytrue([for m in values(merge(cfg.attribute_mappings, try(var.abac_attribute_mappings[t], {}))) : m.method == "native_grant"])
+  ])
+  abac_reconciler_role_arns = [
+    for t in local.abac_reconciler_tenants : "arn:${local.partition}:iam::${local.account_id}:role/${local.name_prefix}-${t}-abac-reconciler"
+  ]
+
   # Every tenant persona known to the root; per-caller catalog encryption grants them key use.
   # Standalone tenants' personas are added through additional_key_user_arns.
-  tenant_persona_arns = sort(distinct(flatten([
+  tenant_persona_arns = sort(distinct(flatten(concat([
     for t in values(var.tenants) : concat(
       t.stewards,
       [for w in values(t.writers) : w.principal_arn],
@@ -237,7 +278,19 @@ locals {
       [for m in values(t.metadata_readers) : m.principal_arn],
       [for m in values(t.metadata_writers) : m.principal_arn],
     )
-  ])))
+    ],
+    # Native ABAC eligible principals query with their own role (spec 004)
+    [for t, cfg in var.tenants : [
+      for m in values(merge(cfg.attribute_mappings, try(var.abac_attribute_mappings[t], {}))) : m.eligible_principals if m.method == "native_grant"
+    ]],
+  ))))
+
+  # Attribute roles are created in the tenant modules after the catalog key, and KMS rejects a key
+  # policy naming a role that does not exist yet, so they are matched by name pattern instead
+  abac_attribute_role_patterns = sort([
+    for t, cfg in var.tenants : "arn:${local.partition}:iam::${local.account_id}:role/${local.name_prefix}-${t}-abac-*"
+    if anytrue([for m in values(merge(cfg.attribute_mappings, try(var.abac_attribute_mappings[t], {}))) : m.method == "attribute_role"])
+  ])
 
   # Lake Formation data-access role: created by the catalog-integration submodule, or passed in
   # by secondary deployments
@@ -275,6 +328,15 @@ locals {
       kms_key_deletion_window_days   = local.effective_config.kms_key_deletion_window_days
       table_storage_class            = local.effective_config.table_storage_class
       dml_workgroup_enabled          = var.query_config.dml_workgroup_enabled
+      # ABAC fields (spec 004). Adding contract fields is a minor change; tenants declare them
+      # optional so contracts published by v0.5.0 still parse.
+      abac_session_duration_seconds      = local.effective_config.abac_session_duration_seconds
+      abac_reconciler_log_retention_days = local.effective_config.abac_reconciler_log_retention_days
+      abac_reconcile_schedule            = local.effective_config.abac_reconcile_schedule
+      abac_permissions_boundary_arn      = var.account_settings_config.permissions_boundary_arn
+      abac_role_budget                   = var.abac_config.role_budget
+      abac_trust_policy_max_chars        = var.abac_config.trust_policy_max_chars
+      abac_eligible_trust_check          = var.abac_config.eligible_trust_check
     }
     shared_storage_classification = local.shared_storage_classification
     zones = {

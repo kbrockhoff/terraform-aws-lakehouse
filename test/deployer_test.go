@@ -74,6 +74,38 @@ var createActions = map[string]string{
 	"aws_glue_resource_policy":                           "glue:PutResourcePolicy",
 	"terraform_data":                                     "",
 	"time_sleep":                                         "",
+	// Spec 004: the ABAC reconciler
+	"aws_lambda_function":                     "lambda:CreateFunction",
+	"aws_lambda_function_event_invoke_config": "lambda:PutFunctionEventInvokeConfig",
+	"aws_lambda_permission":                   "lambda:AddPermission",
+	"aws_lambda_invocation":                   "lambda:InvokeFunction",
+	"aws_cloudwatch_event_rule":               "events:PutRule",
+	"aws_cloudwatch_event_target":             "events:PutTargets",
+	"aws_cloudwatch_log_group":                "logs:CreateLogGroup",
+	"aws_sqs_queue":                           "sqs:CreateQueue",
+	"aws_sqs_queue_policy":                    "sqs:SetQueueAttributes",
+}
+
+// abacIAMActions are the IAM actions the AbacRoles statement grants; with abac_enabled they are
+// the only IAM actions a tenant pipeline gets besides iam:GetRole (spec 004 T038).
+var abacIAMActions = map[string]bool{
+	"iam:CreateRole": true, "iam:DeleteRole": true, "iam:GetRole": true, "iam:UpdateRole": true,
+	"iam:UpdateAssumeRolePolicy": true, "iam:TagRole": true, "iam:UntagRole": true, "iam:PutRolePolicy": true,
+	"iam:GetRolePolicy": true, "iam:DeleteRolePolicy": true, "iam:ListRolePolicies": true,
+	"iam:ListAttachedRolePolicies": true, "iam:ListInstanceProfilesForRole": true,
+	"iam:PutRolePermissionsBoundary": true, "iam:DeleteRolePermissionsBoundary": true, "iam:PassRole": true,
+}
+
+// policyStatements returns the rendered policy's statements.
+func policyStatements(t *testing.T, plan *terraform.PlanStruct, output string) []map[string]interface{} {
+	t.Helper()
+	doc, ok := outputAfter(plan, output).(string)
+	require.True(t, ok, "%s must be known at plan time", output)
+	var policy struct {
+		Statement []map[string]interface{} `json:"Statement"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(doc), &policy))
+	return policy.Statement
 }
 
 func TestDeployerPolicies(t *testing.T) {
@@ -99,10 +131,49 @@ func TestDeployerPolicies(t *testing.T) {
 		assert.False(t, tenant[a], "tenant scope must not include %s", a)
 	}
 	// iam:GetRole is the one IAM action both scopes need: aws_iam_session_context calls it to
-	// resolve the deploying role (plan.md, Complexity Tracking).
+	// resolve the deploying role (plan.md, Complexity Tracking). Without abac_enabled a tenant
+	// pipeline manages no IAM; with it, only the attribute and reconciler roles (spec 004).
+	noABAC := planExample(t, "deployer", map[string]interface{}{"abac_enabled": false})
+	for a := range actions(t, noABAC, "tenant_policy_json") {
+		if strings.HasPrefix(a, "iam:") {
+			assert.Equal(t, "iam:GetRole", a, "tenant scope without abac_enabled must not manage IAM")
+		}
+	}
 	for a := range tenant {
 		if strings.HasPrefix(a, "iam:") {
-			assert.Equal(t, "iam:GetRole", a, "tenant scope must not manage IAM")
+			assert.True(t, abacIAMActions[a], "tenant scope IAM action %s is not an AbacRoles action", a)
+		}
+	}
+	for _, output := range []string{"platform_policy_json", "tenant_policy_json"} {
+		abacSids := 0
+		for _, st := range policyStatements(t, withPricing, output) {
+			sid, _ := st["Sid"].(string)
+			if !strings.HasPrefix(sid, "Abac") {
+				continue
+			}
+			abacSids++
+			resources := strs(st["Resource"])
+			if r, ok := st["Resource"].(string); ok {
+				resources = []string{r}
+			}
+			for _, r := range resources {
+				if r == "*" {
+					assert.Equal(t, "AbacDescribeLogGroups", sid, "%s: only the documented ABAC statement may use Resource *", output)
+				} else {
+					assert.Regexp(t, `(lakehouse/abac/|-abac-|abac-reconciler)`, r, "%s %s: scoped to ABAC names", output, sid)
+				}
+			}
+			if sid == "AbacPassReconcilerRole" {
+				ops, _ := st["Condition"].(map[string]interface{})
+				eq, _ := ops["StringEquals"].(map[string]interface{})
+				assert.Equal(t, "lambda.amazonaws.com", eq["iam:PassedToService"], output)
+			}
+		}
+		assert.Equal(t, 7, abacSids, "%s: AbacRoles, AbacPassReconcilerRole, AbacReconcilerLambda, AbacEvents, AbacQueue, AbacLogs, AbacDescribeLogGroups", output)
+		noABACStatements := policyStatements(t, noABAC, output)
+		for _, st := range noABACStatements {
+			sid, _ := st["Sid"].(string)
+			assert.False(t, strings.HasPrefix(sid, "Abac"), "%s without abac_enabled has %s", output, sid)
 		}
 	}
 

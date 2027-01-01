@@ -1,5 +1,5 @@
 # ----
-# Persona IAM policy documents (outputs only; the module never attaches them)
+# Persona IAM policy documents (outputs only, except attribute roles, which abac.tf attaches)
 # ----
 
 locals {
@@ -9,6 +9,8 @@ locals {
     { for k in keys(var.tenant.readers) : "reader/${k}" => { persona = "reader" } },
     { for k in keys(var.tenant.metadata_readers) : "metadata_reader/${k}" => { persona = "metadata_reader" } },
     { for k in keys(var.tenant.metadata_writers) : "metadata_writer/${k}" => { persona = "metadata_writer" } },
+    # Attribute roles get the reader document; abac.tf attaches it (FR-008)
+    { for k in keys(local.abac_role_entries) : "abac/${k}" => { persona = "reader" } },
   )
   results_object_arn = "${local.results.bucket_arn}/${local.results.prefix}*"
 

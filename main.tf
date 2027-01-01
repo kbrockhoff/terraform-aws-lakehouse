@@ -19,8 +19,11 @@ module "account_settings" {
     var.governance_config.admin_principal_arns,
     var.studio_config.enabled ? var.studio_config.integration_principal_arns : [],
   )
-  read_only_admin_principal_arns = var.governance_config.read_only_admin_principal_arns
-  deployer_role_arn              = local.deployer_role_arn
+  read_only_admin_principal_arns = concat(var.governance_config.read_only_admin_principal_arns, local.abac_reconciler_role_arns)
+  # The root creates the reconciler roles (abac.tf); the settings wait until IAM has them, because
+  # Lake Formation rejects an unknown principal (sandbox run 6cc59a)
+  principals_ready  = [for s in time_sleep.abac_reconciler_role : s.id]
+  deployer_role_arn = local.deployer_role_arn
 
   cross_account_version        = var.account_settings_config.cross_account_version
   data_lake                    = var.account_settings_config.data_lake
@@ -32,8 +35,9 @@ module "account_settings" {
   kms_key_deletion_window_days = local.effective_config.kms_key_deletion_window_days
   key_administrator_arns       = local.key_administrator_arns
 
-  key_user_arns = local.tenant_persona_arns
-  # Tenant keys are created inside the tenant modules after this call; catalog_key_guard checks them
+  key_user_arns         = local.tenant_persona_arns
+  key_user_arn_patterns = local.abac_attribute_role_patterns
+  # Tenant keys are created inside the tenant modules after this call; the catalog_kms_key_arn output checks them
   storage_key_arns = compact([local.kms_key_arn])
 }
 
@@ -161,18 +165,9 @@ resource "terraform_data" "studio_guard" {
   }
 }
 
-# A supplied catalog key must not be a designated tenant's key (FR-009). The platform key is
-# checked inside modules/account-settings.
-resource "terraform_data" "catalog_key_guard" {
-  count = var.enabled && local.settings_owner && local.supplied_catalog_kms_key_arn != "" ? 1 : 0
-
-  lifecycle {
-    precondition {
-      condition     = !contains([for t in values(module.tenant) : t.kms_key_arn], local.supplied_catalog_kms_key_arn)
-      error_message = "account_settings_config.catalog_encryption.kms_key_arn is a tenant key. The catalog needs a dedicated key."
-    }
-  }
-}
+# A supplied catalog key must not be a designated tenant's key (FR-009): checked by the
+# catalog_kms_key_arn output's precondition (outputs.tf), because a resource precondition naming
+# the tenants waits for their eligible-role checks and cycles with the checks phase (spec 004).
 
 # ----
 # Platform-applied tenants
@@ -195,4 +190,10 @@ module "tenant" {
   name                  = each.key
   tenant                = each.value
   verify_deployer_admin = false # the root already guards (FR-013)
+
+  # Generated mappings (spec 004 FR-001): each tenant sees only its own entry
+  abac_attribute_mappings = { (each.key) = try(var.abac_attribute_mappings[each.key], {}) }
+
+  # Created here (abac.tf), before the account settings list it as a read-only admin
+  abac_reconciler_role_name = contains(keys(aws_iam_role.abac_reconciler), each.key) ? aws_iam_role.abac_reconciler[each.key].name : ""
 }

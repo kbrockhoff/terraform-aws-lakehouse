@@ -48,6 +48,11 @@ jobs:
         path: ~/.tflint.d/plugins
         key: tflint-${{ runner.os }}-${{ hashFiles('.tflint.hcl') }}
 
+    # make lint runs bandit on the ABAC reconciler through uvx, pinned in the Makefile. setup-uv
+    # publishes no major-version tag, so the release is pinned in full.
+    - name: Setup uv
+      uses: astral-sh/setup-uv@v10.4.2
+
     - name: Setup Checkov
       run: |
         python -m pip install --upgrade pip
@@ -116,6 +121,13 @@ jobs:
       uses: actions/setup-go@v7
       with:
         go-version: '1.26'
+
+    # make test runs test-abac-reconciler; the Lambda runtime is Python 3.13. Bandit runs in
+    # make lint (terraform-checks) through uvx.
+    - name: Setup Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: '3.13'
 
     - name: Configure AWS credentials
       uses: aws-actions/configure-aws-credentials@v6
