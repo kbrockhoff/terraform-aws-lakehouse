@@ -270,6 +270,14 @@ Grants were made with the Lake Formation API. Everything was removed afterwards 
   - A read-only admin reads LF-tags without grants. `ListPermissions` on a tag for it returns
     extra `TagValues = ["*"]` records, which break `aws_lakeformation_permissions` refresh and
     revoke.
+- **Rerun after the PR #15 review fixes** (`c8859ee`: row filters attached to every
+  native-eligible principal and put in place before grants, per-key trust sources): run `6479fe`,
+  2027-01-01, dev-green, 1487 s. 303 of 303 cases pass; the destroy and cleanup completed and the
+  data-lake settings were restored. The teardown check itself failed: the new target check looked
+  for `target.json` in `out/<run>` under the repository root instead of beside the manifest
+  (awslkhs-xrgu.25). After the fix, `make verify-abac-teardown-check RUN_ID=6479fe` passed the
+  target check and found no conditioned grants, though this rerun came after the destroy rather
+  than at the mapping-removal step.
 
 ## Cleanup
 
