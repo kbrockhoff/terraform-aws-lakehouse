@@ -972,11 +972,14 @@ with the user's go-ahead.
   - **T054**: `lfverify abac-teardown-check` lists conditioned grants to `<account>:IAMPrincipals`
     on the run's catalogs; `verify-down` records a failure and still finishes the teardown.
 
-- [ ] T055 With the user's go-ahead, run `make verify-new-run`, `make verify-up`,
+- [x] T055 With the user's go-ahead, run `make verify-new-run`, `make verify-up`,
   `make verify-seed`, `make verify-full`, and the teardown in sandbox `492637581429`. Record the
   run ID, pass/fail per new case, the re-derivation latencies, and the planning-time delta in
   `specs/004-abac-session-tags/sandbox-results.md`. If a case fails, fix the module, or change the
   expectation deliberately with a dated note. Never loosen an expectation to make a run pass.
+  - Done 2027-01-01: run `68a551` passed 303 of 303 with a clean teardown; results and the earlier
+    runs `6cc59a`, `e86023`, `e834cf`, `0fd91a` are in `sandbox-results.md`. One expectation changed
+    deliberately (`abac-ng-rows-no-column` → denied, dated note there; FR-020 amended).
 
 **Checkpoint**: Every FR-017 case passes for both methods, along with equivalence, re-derivation,
 audit, and teardown.

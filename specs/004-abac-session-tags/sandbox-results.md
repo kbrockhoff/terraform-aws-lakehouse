@@ -216,6 +216,61 @@ Grants were made with the Lake Formation API. Everything was removed afterwards 
   the namespace, not the matching data. `access = "describe"` therefore requires
   `method = "attribute_role"` (new validation; spec FR-002 and plan Compute amended).
 
+## T055: Full harness run (Phase 7)
+
+- **Run**: `68a551`, 2027-01-01, sandbox `492637581429` (dev-green), `make verify-full` (stage 1
+  apply, seed, stage 2 apply, matrix, mapping removal, teardown check, destroy, cleanup). 1435 s.
+- **Result**: 303 of 303 cases pass (72 spec 004 cases, 231 spec 003 cases); teardown status 0;
+  `abac-teardown-check` found no conditioned grants to `IAMPrincipals` after the native mappings
+  were removed (FR-018).
+
+  | Persona | Cases | Pass | Cases run |
+  |---|---|---|---|
+| `abac_ar` | 29 | 29 | `abac-ar-finance-reads`, `abac-ar-finance-no-operations`, `abac-ar-finance-no-marketing`, `abac-ar-finance-no-general`, `abac-ar-finance-lists-no-operations`, `abac-ar-finance-no-operations-role`, `abac-ar-finops-finance`, `abac-ar-finops-operations`, `abac-ar-finops-no-marketing`, `abac-ar-tag-unmapped-before`, `abac-ar-tag-unmapped-after`, `abac-ar-tag-switch-finance`, `abac-ar-tag-switch-finops`, `abac-ar-tag-switch-back`, `abac-ar-missing-tag`, `abac-ar-tag-case`, `abac-ar-other-tenant`, `abac-ar-restricted-column`, `abac-ar-regulated-column`, `abac-ar-select-star`, `abac-ar-self-tag`, `abac-ar-insert`, `abac-ar-alter`, `abac-ar-add-lf-tags`, `abac-ar-grant`, `abac-ar-describe-lists`, `abac-ar-describe-no-select`, `abac-ar-audit`, `abac-ar-latency` |
+| `abac_idp` | 2 | 2 | `abac-idp-tags-eligible`, `abac-idp-eligibility-session-tag` |
+| `abac_ng` | 37 | 37 | `abac-ng-finance-reads`, `abac-ng-finance-no-operations`, `abac-ng-finance-no-marketing`, `abac-ng-finance-no-general`, `abac-ng-finance-lists-no-operations`, `abac-ng-finops-finance`, `abac-ng-finops-operations`, `abac-ng-finops-no-marketing`, `abac-ng-tag-unmapped-before`, `abac-ng-tag-unmapped-after`, `abac-ng-tag-switch-finance`, `abac-ng-tag-switch-finops`, `abac-ng-tag-switch-back`, `abac-ng-missing-tag`, `abac-ng-tag-case`, `abac-ng-no-employment`, `abac-ng-contractor`, `abac-ng-other-tenant`, `abac-ng-restricted-column`, `abac-ng-regulated-column`, `abac-ng-select-star`, `abac-ng-self-tag`, `abac-ng-self-tag-employee-id`, `abac-ng-self-tag-employment`, `abac-ng-attribute-role`, `abac-ng-insert`, `abac-ng-alter`, `abac-ng-add-lf-tags`, `abac-ng-grant`, `abac-ng-rows-e1`, `abac-ng-rows-no-employee-id`, `abac-ng-rows-no-column`, `abac-equivalence-finance`, `abac-equivalence-finops`, `abac-ng-rederive`, `abac-ng-audit`, `abac-ng-latency` |
+| `abac_other` | 4 | 4 | `abac-other-native`, `abac-other-attribute-role`, `abac-other-chained-tag`, `abac-other-chained-employee-id` |
+
+- **Re-derivation** (`abac-ng-rederive`, relabel a table while the reconciler runs): reachable
+  after 19.1 s, unreachable after 19.1 s (SLO Re-derivation: within 5 minutes).
+- **Planning time** (median of 3 `COUNT(*)` on `alpha/curated.fin_orders`, serial phase):
+
+  | Case | ABAC session | Static reader (`reader_single`) | Delta |
+  |---|---|---|---|
+  | `abac-ar-latency` (attribute role) | 119 ms | 110 ms | +9 ms |
+  | `abac-ng-latency` (native grant) | 129 ms | 132 ms | -3 ms |
+
+  Both are within the 2000 ms budget (NFR Performance).
+- **Audit** (FR-015, SLO Audit completeness): the read and its role assumption appeared in
+  CloudTrail after 160 s (`abac-ar-audit`) and 157 s (`abac-ng-audit`).
+- **Earlier runs and what they changed** (same day):
+  - `6cc59a`: stage 2 failed: `PutDataLakeSettings` rejected the reconciler role as a read-only
+    admin before it existed. The platform root now creates the role first. The teardown check
+    also failed: `ListPermissions` refuses a principal filter without a resource.
+  - `e86023`: the reconciler's `CreateRLSPolicy` was denied, and its LF-tag `DESCRIBE` grants could
+    not be revoked. Probes (below) led to the CLI grant step and dropping the tag grants.
+  - `e834cf`: 271 of 303. Fixed: a quoted `${context.iam.EmployeeId}` in the fixture's row filter
+    matched no row (now rejected at plan); `abac_other`'s trust put the session-name condition on
+    `sts:TagSession`; S3 Tables throttling (429) now retries.
+  - `0fd91a`: 296 of 303. `ListPermissions` and the latency cases failed under the parallel pool's
+    load and now run serially. `abac-ng-rows-no-column` was denied, as in `e834cf`.
+- **Expectation changed (2027-01-01, user decision)**: `abac-ng-rows-no-column` now expects
+  `denied`. A table that the row filter's LF-tag attachment matches, but that lacks the filter's
+  column, is denied outright in runs `e834cf`, `0fd91a`, and `68a551`, not read as 0 rows. Both
+  outcomes fail closed; spec FR-020 is amended to match (awslkhs-33w4.4).
+- **RLS permission probes** (2027-01-01, temporary role as a read-only admin, removed afterwards):
+  - `CreateRLSPolicy` needs `CREATE_RLS_POLICY` on the catalog. The error message names
+    `CREATE_RLS`, which Lake Formation rejects as a grant. The creator then holds `ALTER`, `DROP`,
+    `DESCRIBE`, and `ASSOCIATE` on its own policy.
+  - Tag-based `AttachRLSPolicy` needs `MANAGE_TAG_POLICY` on each LF-tag value of the expression
+    (listed as `GRANT_WITH_LF_TAG_EXPRESSION`); revoking by `MANAGE_TAG_POLICY` works.
+  - hashicorp/aws 6.75.0 and `AWS::LakeFormation::PrincipalPermissions` (awscc) both reject
+    `CREATE_RLS_POLICY`, so the module grants it through the AWS CLI
+    (`terraform_data.abac_reconciler_rls`).
+  - A read-only admin reads LF-tags without grants. `ListPermissions` on a tag for it returns
+    extra `TagValues = ["*"]` records, which break `aws_lakeformation_permissions` refresh and
+    revoke.
+
 ## Cleanup
 
 Done 2026-12-31, after all items:

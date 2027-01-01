@@ -307,7 +307,8 @@ Gaps:
   `employee_id` equals the session's `EmployeeId` tag), with the columns it reads. The filter MUST:
   - apply to every table the mapping's eligible principals can reach in the mapping's zones;
   - fail closed: a session without a referenced tag reads no rows, and a table without a
-    referenced column returns no rows;
+    referenced column is denied (amended 2027-01-01: Lake Formation denies such a table outright
+    rather than returning no rows, T055 runs e834cf, 0fd91a, 68a551);
   - only restrict rows of data the identity can already read, never grant access.
 
   The permission service combines row filters by union. A mapping with a row filter MUST fail at
