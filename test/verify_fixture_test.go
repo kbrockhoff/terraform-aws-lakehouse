@@ -3,6 +3,7 @@ package test
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,6 +78,11 @@ func TestVerifyFixture(t *testing.T) {
 		assert.Contains(t, a, `module.lakehouse.module.tenant["alpha"].aws_lakeformation_lf_tag.metadata_writer[0]`)
 		assert.NotContains(t, a, `module.lakehouse.module.tenant["beta"].aws_lakeformation_lf_tag.metadata_writer[0]`, "only tenants with metadata writers get the key")
 		assert.Zero(t, countWithPrefix(a, "aws_lakeformation_permissions.meta_"), "no fixture-owned metadata grants")
+
+		// Spec 004: the ABAC identities exist from stage 1, so the mappings at stage 2 can name them
+		assert.Equal(t, 4, countWithPrefix(a, "aws_iam_role.abac_persona["))
+		assert.Zero(t, countWithPrefix(a, `module.lakehouse.module.tenant["alpha"].aws_iam_role.abac[`), "mappings are stage 2 only")
+		assert.Zero(t, countWithPrefix(a, `module.lakehouse.module.tenant["alpha"].module.abac_reconciler[`))
 	})
 
 	t.Run("stage2", func(t *testing.T) {
@@ -90,6 +96,56 @@ func TestVerifyFixture(t *testing.T) {
 		assert.Equal(t, 4, countWithPrefix(a, "aws_lakeformation_resource_lf_tag.orders_restricted_columns["))
 		assert.Contains(t, a, "aws_lakeformation_resource_lf_tag.scratch_mw[0]")
 		assert.NotContains(t, a, "aws_lakeformation_permissions.inject_open_default[0]")
+	})
+
+	// Spec 004 FR-017: alpha's mappings run through the module, and the eligible roles take the
+	// module's trust guidance as an operator would
+	t.Run("stage2_abac", func(t *testing.T) {
+		t.Parallel()
+		plan := terraform.InitAndPlanAndShowWithStruct(t, fixtureOptions(t, map[string]interface{}{"stage": 2}))
+		changes := managedChanges(plan)
+		a := map[string]bool{}
+		for addr := range changes {
+			a[addr] = true
+		}
+		alpha := `module.lakehouse.module.tenant["alpha"].`
+		// dept_ar finance and operations, dept_describe finance
+		assert.Equal(t, 3, countWithPrefix(a, alpha+"aws_iam_role.abac["))
+		assert.Contains(t, a, alpha+"module.abac_reconciler[0].aws_lambda_function.this")
+		assert.Zero(t, countWithPrefix(a, alpha+"module.abac_eligible_check["), "the fixture turns the check off (depends_on cycle)")
+		// emp_rows is a native row filter on raw: the CLI step grants the RLS rights (T055), and the
+		// reconciler holds no LF-tag grants, which a read-only admin cannot have revoked
+		assert.Zero(t, countWithPrefix(a, alpha+"aws_lakeformation_permissions.abac_reconciler_tag["))
+		rls := after(changes[alpha+"terraform_data.abac_reconciler_rls[0]"])["triggers_replace"].(map[string]interface{})
+		grants := strings.Split(rls["grants"].(string), "\n")
+		require.Len(t, grants, 3)
+		assert.Equal(t, "CREATE_RLS_POLICY\t{\"Catalog\":{}}", grants[0])
+		assert.Contains(t, grants[1], "MANAGE_TAG_POLICY\t")
+		assert.Contains(t, grants[2], `"TagValues":["raw"]`)
+		// fin_orders in alpha and beta carries the restricted and regulated columns
+		assert.Equal(t, 2, countWithPrefix(a, "aws_lakeformation_resource_lf_tag.abac_regulated_columns["))
+		assert.Equal(t, 6, countWithPrefix(a, "aws_lakeformation_resource_lf_tag.abac_table_domain["))
+
+		sids := func(role string) []string {
+			rc := changes[`aws_iam_role.abac_persona["`+role+`"]`]
+			require.NotNil(t, rc, role)
+			doc, ok := after(rc)["assume_role_policy"].(string)
+			require.True(t, ok, "%s trust is known at plan", role)
+			var p struct{ Statement []struct{ Sid string } }
+			require.NoError(t, json.Unmarshal([]byte(doc), &p))
+			var out []string
+			for _, st := range p.Statement {
+				out = append(out, st.Sid)
+			}
+			return out
+		}
+		for _, role := range []string{"abac_ar", "abac_ng"} {
+			assert.Subset(t, sids(role), []string{"TagSourcesAndAttackers", "AllowTagSessionFromTrustedSources",
+				"DenyMappedTagsFromOthers", "NonTransitiveMappedTags", "DenyEligibilitySessionTag"}, role)
+		}
+		assert.ElementsMatch(t, []string{"TagSession", "TagSource"}, sids("abac_other"), "abac_other is not eligible and gets no guidance")
+		ng := after(changes[`aws_iam_role.abac_persona["abac_ng"]`])["tags"].(map[string]interface{})
+		assert.Equal(t, "true", ng["lakehouse:abac-eligible:alpha"])
 	})
 
 	t.Run("inject_open_default", func(t *testing.T) {

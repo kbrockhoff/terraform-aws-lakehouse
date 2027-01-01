@@ -46,6 +46,34 @@ func Rows(table string) ([]map[string]any, error) {
 		for id := 1; id <= 5; id++ {
 			out = append(out, map[string]any{"id": id, "note": fmt.Sprintf("note-%d", id)})
 		}
+	// ABAC tables (spec 004): fin_orders carries a restricted ssn and a regulated gdpr_note, and
+	// emp_hours the employee_id column the row filter reads (e1 and e2, three rows each)
+	case "fin_orders":
+		for id := 1; id <= 20; id++ {
+			out = append(out, map[string]any{
+				"order_id":  id,
+				"region":    regionCounts[id%len(regionCounts)].Region,
+				"amount":    fmt.Sprintf("%d.%02d", 100+id, id%100),
+				"ssn":       fmt.Sprintf("900-01-%04d", id),
+				"gdpr_note": fmt.Sprintf("consent-%02d", id),
+			})
+		}
+	case "ops_metrics":
+		for id := 1; id <= 10; id++ {
+			out = append(out, map[string]any{"metric_id": id, "metric": fmt.Sprintf("latency-%02d", id), "value": float64(id) * 1.5})
+		}
+	case "mkt_leads":
+		for id := 1; id <= 10; id++ {
+			out = append(out, map[string]any{"lead_id": id, "source": fmt.Sprintf("campaign-%02d", id)})
+		}
+	case "emp_hours":
+		for i := 0; i < 6; i++ {
+			out = append(out, map[string]any{"employee_id": fmt.Sprintf("e%d", 1+i/3), "hours": 8 + i})
+		}
+	case "team_notes":
+		for id := 1; id <= 4; id++ {
+			out = append(out, map[string]any{"note_id": id, "note": fmt.Sprintf("note-%d", id)})
+		}
 	default:
 		return nil, fmt.Errorf("no fixture rows for table %q", table)
 	}

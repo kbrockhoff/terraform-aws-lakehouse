@@ -48,6 +48,7 @@ func (c *Clients) Query(ctx context.Context, t manifest.Target, sql string, exis
 	res := Result{Evidence: classify.Evidence{RequestID: id}}
 	if exec.Statistics != nil {
 		res.ScanBytes = aws.ToInt64(exec.Statistics.DataScannedInBytes)
+		res.PlanningMillis = aws.ToInt64(exec.Statistics.QueryPlanningTimeInMillis)
 	}
 	if exec.Status.State != types.QueryExecutionStateSucceeded {
 		reason := aws.ToString(exec.Status.StateChangeReason)

@@ -244,7 +244,13 @@ func TestAbacNoMappingsUnchanged(t *testing.T) {
 
 	mapped := planCompleteWith(t, nil, true, nil)
 	assert.Equal(t, readerAddresses(none, false), readerAddresses(mapped, true), "static reader grants are unchanged by mappings")
+	rootRole := regexp.MustCompile(`\.(aws_iam_role\.abac_reconciler|time_sleep\.abac_reconciler_role|data\.aws_iam_policy_document\.abac_reconciler_trust)\["([a-z0-9_-]+)"\]$`)
 	for _, addr := range abacAddresses(mapped) {
+		// The root creates each native tenant's reconciler role, keyed by tenant
+		if m := rootRole.FindStringSubmatch(addr); m != nil {
+			assert.Equal(t, "sales", m[2], "%s: only the tenant with mappings gets a reconciler role", addr)
+			continue
+		}
 		assert.Equal(t, "sales", tenantOf(addr), "%s: only the tenant with mappings gets ABAC resources", addr)
 	}
 }
@@ -348,8 +354,12 @@ func TestAbacStandaloneParity(t *testing.T) {
 	p := collect(managedChanges(platform), salesPrefix)
 	require.NotEmpty(t, s)
 	assert.Equal(t, p, s)
+	// The platform root creates the reconciler role so the settings can list it first; a standalone
+	// tenant creates its own
 	assert.Equal(t, len(withPrefix(managedChanges(platform), salesPrefix+"module.abac_reconciler[0].")),
-		len(withPrefix(managedChanges(standalone), "module.tenant.module.abac_reconciler[0].")), "same reconciler resources")
+		len(withPrefix(managedChanges(standalone), "module.tenant.module.abac_reconciler[0]."))-1, "same reconciler resources but the role")
+	assert.Contains(t, managedChanges(platform), `module.main.aws_iam_role.abac_reconciler["sales"]`)
+	assert.Contains(t, managedChanges(standalone), "module.tenant.module.abac_reconciler[0].aws_iam_role.this[0]")
 }
 
 // TestAbacGeneratedMatchesConfigured checks T071: a mapping from tenants/sales.abac.auto.tfvars.json

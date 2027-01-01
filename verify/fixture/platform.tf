@@ -91,6 +91,8 @@ locals {
         meta_writer = { principal_arn = local.role_arn["meta_writer"], zones = ["curated"] }
       }
       row_filters = local.alpha_row_filters
+      # Spec 004 FR-017: both evaluation methods, stage 2 only (abac.tf)
+      attribute_mappings = local.abac_mappings
       # Spec 003 sharing cases: curated, public and internal, with the consumer account
       shares = local.consumer_enabled ? {
         consumer = {
@@ -196,13 +198,20 @@ module "lakehouse" {
       local.inject_missing_grant && var.inject_persona == "roadmin" ? [] : [local.role_arn["roadmin"]],
       var.read_only_runner_arns,
     )
-    domain_values = ["general"]
+    # The ABAC mappings select on domain (abac.tf)
+    domain_values = ["general", "finance", "operations", "marketing"]
   }
 
   sharing_config = {
     consumer_accounts = local.consumer_enabled ? {
       (local.consumer_account_id) = { purpose = "lfverify consumer for run ${var.run_id}" }
     } : {}
+  }
+
+  # Fixture resources declare depends_on = [module.lakehouse], which cycles with the eligible-role
+  # check's scoped lookup; the plan-only tests cover the check
+  abac_config = {
+    eligible_trust_check = false
   }
 
   tenants = local.tenants

@@ -100,6 +100,7 @@ No modules.
 | <a name="input_alarm_sns_topic_arn"></a> [alarm\_sns\_topic\_arn](#input\_alarm\_sns\_topic\_arn) | SNS topic for alarm actions. | `string` | `""` | no |
 | <a name="input_grants_ready"></a> [grants\_ready](#input\_grants\_ready) | IDs of the reconciler's Lake Formation scope grants. Included in the invocation input, so the reconcile runs after them and the destroy-time revoke\_all runs before they are removed. | `list(string)` | `[]` | no |
 | <a name="input_permissions_boundary_arn"></a> [permissions\_boundary\_arn](#input\_permissions\_boundary\_arn) | Permissions boundary for the execution role; empty for none. | `string` | `""` | no |
+| <a name="input_role_name"></a> [role\_name](#input\_role\_name) | Existing execution role to use, created by the caller with this module's trust (role\_trust\_json output pattern); empty creates the role here. The platform root creates it, because it must be a read-only admin before the tenant applies (sandbox run 6cc59a). | `string` | `""` | no |
 | <a name="input_tags"></a> [tags](#input\_tags) | Tags for every resource. | `map(string)` | `{}` | no |
 
 ## Outputs
@@ -110,4 +111,5 @@ No modules.
 | <a name="output_function_arn"></a> [function\_arn](#output\_function\_arn) | Reconciler function ARN. |
 | <a name="output_log_group_name"></a> [log\_group\_name](#output\_log\_group\_name) | Reconciler log group. |
 | <a name="output_role_arn"></a> [role\_arn](#output\_role\_arn) | Reconciler execution role ARN. Add it to governance\_config.read\_only\_admin\_principal\_arns so the reconciler can list its own grants (sandbox S6). |
+| <a name="output_trust_policy_json"></a> [trust\_policy\_json](#output\_trust\_policy\_json) | Trust policy of the execution role, for a caller that creates the role itself (role\_name). |
 <!-- END_TF_DOCS -->

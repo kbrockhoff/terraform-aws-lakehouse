@@ -11,7 +11,12 @@ output "manifest" {
     inject     = var.inject
     runner     = local.runner_role_arn
 
-    personas = merge(local.role_arn, local.consumer_enabled ? { consumer = aws_iam_role.consumer[0].arn } : {})
+    personas = merge(
+      local.role_arn,
+      # Names, not ARNs, are read from the resources so the manifest follows the roles
+      { for k, r in aws_iam_role.abac_persona : k => "arn:${local.partition}:iam::${local.account_id}:role/${r.name}" },
+      local.consumer_enabled ? { consumer = aws_iam_role.consumer[0].arn } : {},
+    )
 
     styles = {
       label = {
@@ -50,8 +55,38 @@ output "manifest" {
       }
     }
 
-    tables      = local.tables
+    tables      = merge(local.tables, local.abac_tables)
     kms_key_arn = module.lakehouse.kms_key_arn
+
+    # Spec 004 FR-017: where the ABAC tables are, the attribute roles keyed "<mapping>/<label
+    # value>", the reconciler, and the mappings as configured. Empty mappings before stage 2.
+    abac = {
+      tenant = local.abac_tenant
+      tables = local.abac_placements
+      attribute_roles = merge([
+        for m, v in try(module.lakehouse.attribute_mappings[local.abac_tenant], {}) : {
+          for lv, arn in v.access_roles : "${m}/${lv}" => arn
+        }
+      ]...)
+      reconciler_function_arn = try(one(distinct([
+        for v in values(try(module.lakehouse.attribute_mappings[local.abac_tenant], {})) : v.reconciler_function_arn
+        if v.reconciler_function_arn != null
+      ])), "")
+      mappings = {
+        for k, m in local.abac_mappings : k => {
+          method               = m.method
+          session_tag_key      = m.session_tag_key
+          values               = m.values
+          zones                = m.zones
+          access               = try(m.access, "read")
+          require_session_tags = try(m.require_session_tags, {})
+        }
+      }
+      tag_keys = {
+        domain     = local.domain_tag_key
+        regulation = module.lakehouse.lf_tag_vocabulary.regulations["gdpr"].key
+      }
+    }
 
     # Spec 003 sharing cases: the consumer's resource link, and the share the revoke_share setup
     # revokes and restores

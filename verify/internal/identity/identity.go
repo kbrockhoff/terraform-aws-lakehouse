@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 )
 
 // STSAPI is the STS subset the assumer needs.
@@ -35,6 +39,9 @@ type Assumer struct {
 	// Policy, when set, is the inline session policy for every session (probe mode). A session
 	// policy can only narrow the role's permissions.
 	Policy string
+	// NewSTS builds an STS client that acts as an assumed session, for role chaining (spec 004).
+	// Nil means sts.NewFromConfig.
+	NewSTS func(aws.Config) STSAPI
 
 	mu    sync.Mutex
 	cache map[string]aws.Config
@@ -62,12 +69,24 @@ func (a *Assumer) Config(ctx context.Context, persona, roleARN string) (aws.Conf
 	if a.Policy != "" {
 		in.Policy = aws.String(a.Policy)
 	}
+	cfg, err := a.refreshing(ctx, a.Base, a.STS, in, persona)
+	if err != nil {
+		return aws.Config{}, err
+	}
+	a.cache[persona] = cfg
+	return cfg, nil
+}
+
+// refreshing returns base with credentials that assume in.RoleArn through client and re-assume
+// it shortly before they expire. The first assumption happens here, so a role that cannot be
+// assumed fails now rather than on its first API call.
+func (a *Assumer) refreshing(ctx context.Context, base aws.Config, client STSAPI, in *sts.AssumeRoleInput, label string) (aws.Config, error) {
 	// The provider assumes the role on every refresh; a provider that returned one fixed
 	// AssumeRole response would leave clients with expired credentials after an hour
 	provider := aws.CredentialsProviderFunc(func(ctx context.Context) (aws.Credentials, error) {
-		out, err := a.STS.AssumeRole(ctx, in)
+		out, err := client.AssumeRole(ctx, in)
 		if err != nil {
-			return aws.Credentials{}, fmt.Errorf("assume %s (%s): %w", persona, roleARN, err)
+			return aws.Credentials{}, fmt.Errorf("assume %s (%s): %w", label, aws.ToString(in.RoleArn), err)
 		}
 		cr := out.Credentials
 		return aws.Credentials{
@@ -83,9 +102,95 @@ func (a *Assumer) Config(ctx context.Context, persona, roleARN string) (aws.Conf
 	if _, err := creds.Retrieve(ctx); err != nil {
 		return aws.Config{}, err
 	}
-	cfg := a.Base.Copy()
+	cfg := base.Copy()
 	cfg.Credentials = creds
-	a.cache[persona] = cfg
+	return cfg, nil
+}
+
+func (a *Assumer) stsFor(cfg aws.Config) STSAPI {
+	if a.NewSTS != nil {
+		return a.NewSTS(cfg)
+	}
+	return sts.NewFromConfig(cfg)
+}
+
+// Tags converts session tags to STS tags in key order, so equal maps make equal requests.
+func Tags(tags map[string]string) []ststypes.Tag {
+	out := make([]ststypes.Tag, 0, len(tags))
+	for _, k := range slices.Sorted(maps.Keys(tags)) {
+		out = append(out, ststypes.Tag{Key: aws.String(k), Value: aws.String(tags[k])})
+	}
+	return out
+}
+
+// TagsKey is a stable cache-key fragment for a set of session tags.
+func TagsKey(tags map[string]string) string {
+	parts := make([]string, 0, len(tags))
+	for _, k := range slices.Sorted(maps.Keys(tags)) {
+		parts = append(parts, k+"="+tags[k])
+	}
+	return strings.Join(parts, ",")
+}
+
+// AssumeWithTags returns a config acting as roleARN, assumed from the via session with session
+// tags, as a federation provider would tag it (spec 004). Sessions are cached by key, which the
+// caller derives from the persona and the tags. The session name keeps the lfverify-<run>-<persona>
+// pattern, so CloudTrail attributes it to the run.
+func (a *Assumer) AssumeWithTags(ctx context.Context, key string, via aws.Config, roleARN, persona string, tags map[string]string) (aws.Config, error) {
+	return a.cached(ctx, key, func() (aws.Config, error) {
+		in := &sts.AssumeRoleInput{
+			RoleArn:         aws.String(roleARN),
+			RoleSessionName: aws.String(SessionName(a.RunID, persona)),
+			DurationSeconds: aws.Int32(3600),
+			Tags:            Tags(tags),
+		}
+		return a.refreshing(ctx, via, a.stsFor(via), in, persona)
+	})
+}
+
+// ChainToAttributeRole returns a config acting as an attribute role, assumed from an eligible
+// session. Role chaining limits the session to one hour; refreshes re-assume it.
+func (a *Assumer) ChainToAttributeRole(ctx context.Context, key string, eligible aws.Config, attributeRoleARN, persona string) (aws.Config, error) {
+	return a.cached(ctx, key, func() (aws.Config, error) {
+		in := &sts.AssumeRoleInput{
+			RoleArn:         aws.String(attributeRoleARN),
+			RoleSessionName: aws.String(SessionName(a.RunID, persona)),
+			DurationSeconds: aws.Int32(3600),
+		}
+		return a.refreshing(ctx, eligible, a.stsFor(eligible), in, persona)
+	})
+}
+
+// SelfTag attempts, once and without caching, to assume roleARN from the given session while
+// setting tags: a session tagging itself, or one role tagging the next in a chain. The trust
+// guidance must deny these (FR-013); a nil error means the attempt succeeded.
+func (a *Assumer) SelfTag(ctx context.Context, from aws.Config, roleARN, persona string, tags map[string]string) error {
+	in := &sts.AssumeRoleInput{
+		RoleArn:         aws.String(roleARN),
+		RoleSessionName: aws.String(SessionName(a.RunID, persona)),
+		DurationSeconds: aws.Int32(900),
+	}
+	if len(tags) > 0 {
+		in.Tags = Tags(tags)
+	}
+	_, err := a.stsFor(from).AssumeRole(ctx, in)
+	return err
+}
+
+func (a *Assumer) cached(ctx context.Context, key string, assume func() (aws.Config, error)) (aws.Config, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cache == nil {
+		a.cache = map[string]aws.Config{}
+	}
+	if cfg, ok := a.cache[key]; ok {
+		return cfg, nil
+	}
+	cfg, err := assume()
+	if err != nil {
+		return aws.Config{}, err
+	}
+	a.cache[key] = cfg
 	return cfg, nil
 }
 

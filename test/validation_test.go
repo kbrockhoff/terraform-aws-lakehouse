@@ -290,6 +290,9 @@ func TestAbacInvalidMappingsFailPlan(t *testing.T) {
 		{"15 trusted tag source not a provider or role", "complete", financeMappings(map[string]interface{}{"m": abacBase(map[string]interface{}{
 			"trusted_tag_sources": []string{"arn:aws:iam::123456789012:user/idp"}})}),
 			[]string{"Tenant finance:", "trusted_tag_sources entries must be IAM SAML provider, OIDC provider, or role ARNs", "Offending: m"}},
+		{"quoted row-filter attribute", "complete", financeMappings(map[string]interface{}{"m": abacBase(map[string]interface{}{
+			"row_filter": map[string]interface{}{"expression": "employee_id = '${context.iam.EmployeeId}'", "columns": map[string]interface{}{"employee_id": "string"}}})}),
+			[]string{"Tenant finance:", "without quotes", "Offending: m"}},
 		{"16 too many mappings", "complete", financeMappings(tooMany),
 			[]string{"Tenant finance:", "at most 20 attribute mappings per tenant", "found 21 mappings"}},
 		// T066, T067: generated input

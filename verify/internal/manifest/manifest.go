@@ -37,6 +37,9 @@ type Table struct {
 	RestrictedColumn *string  `json:"restricted_column"`
 	MapColumn        *string  `json:"map_column"`
 	Rows             int      `json:"rows"`
+	// RegulatedColumn and Domain describe the ABAC tables (spec 004)
+	RegulatedColumn *string `json:"regulated_column,omitempty"`
+	Domain          string  `json:"domain,omitempty"`
 }
 
 // ColumnNames returns the table's column names in order.
@@ -102,6 +105,63 @@ type Manifest struct {
 	// Consumer is the consumer account's resource link to the shared alpha namespace. It is kept
 	// out of Styles, so seeding and cleanup never touch it; resource tenant "consumer" resolves here.
 	Consumer *Namespace `json:"consumer,omitempty"`
+	// Abac is the spec 004 fixture: absent in older fixtures, empty mappings before stage 2
+	Abac *Abac `json:"abac,omitempty"`
+}
+
+// Abac describes the fixture's attribute mappings (spec 004 FR-017).
+type Abac struct {
+	Tenant string `json:"tenant"`
+	// Tables maps a label namespace key (alpha/curated) to the ABAC tables seeded there
+	Tables map[string][]string `json:"tables"`
+	// AttributeRoles maps "<mapping>/<label value>" to the attribute role ARN
+	AttributeRoles        map[string]string      `json:"attribute_roles"`
+	ReconcilerFunctionARN string                 `json:"reconciler_function_arn"`
+	Mappings              map[string]AbacMapping `json:"mappings"`
+	TagKeys               struct {
+		Domain     string `json:"domain"`
+		Regulation string `json:"regulation"`
+	} `json:"tag_keys"`
+}
+
+// AbacMapping is one mapping as the fixture configured it.
+type AbacMapping struct {
+	Method             string              `json:"method"`
+	SessionTagKey      string              `json:"session_tag_key"`
+	Values             map[string][]string `json:"values"`
+	Zones              []string            `json:"zones"`
+	Access             string              `json:"access"`
+	RequireSessionTags map[string][]string `json:"require_session_tags"`
+}
+
+// AbacNamespaceTables returns the ABAC tables to seed, keyed "label:<namespace key>" like
+// AllNamespaces, in a stable order.
+func (m *Manifest) AbacNamespaceTables() map[string][]string {
+	out := map[string][]string{}
+	if m.Abac == nil {
+		return out
+	}
+	for k, tables := range m.Abac.Tables {
+		out["label:"+k] = tables
+	}
+	return out
+}
+
+// RoleARN resolves a role reference of an ABAC case: an attribute role ("<mapping>/<label
+// value>") or a persona key.
+func (m *Manifest) RoleARN(ref string) (string, error) {
+	if m.Abac != nil {
+		if arn, ok := m.Abac.AttributeRoles[ref]; ok {
+			return arn, nil
+		}
+	}
+	if arn, ok := m.Personas[ref]; ok {
+		return arn, nil
+	}
+	if strings.Contains(ref, "/") {
+		return "", fmt.Errorf("attribute role %q is not in the manifest (stage 2 creates them)", ref)
+	}
+	return "", fmt.Errorf("persona %q is not in the manifest", ref)
 }
 
 // Load reads a manifest written by `terraform output -json manifest`.

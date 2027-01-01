@@ -80,7 +80,8 @@ func TestObservedHasNoValueFields(t *testing.T) {
 	for i := 0; i < ty.NumField(); i++ {
 		fields = append(fields, ty.Field(i).Name)
 	}
-	want := "Outcome,Columns,RowCount,Permissions,ScanBytes"
+	// Latency (spec 004 NFR Performance, T051) holds measured durations keyed by name, never values
+	want := "Outcome,Columns,RowCount,Permissions,ScanBytes,Latency"
 	if got := strings.Join(fields, ","); got != want {
 		t.Errorf("Observed fields changed: got %s, want %s", got, want)
 	}

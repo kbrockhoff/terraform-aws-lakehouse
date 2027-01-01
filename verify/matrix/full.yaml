@@ -30,6 +30,9 @@ personas:
         note: confirmed in run 36ea41 (2026-11-11) - admins can describe tables they did not create
       - id: admin-list-permissions
         op: list_permissions
+        # Serial: under the parallel pool, ListPermissions on the S3 Tables catalogs stayed
+        # throttled (429) for the whole retry window (T055 runs e834cf, 0fd91a)
+        phase: scenario
         expect: allowed
         rule: Data lake administrators can view permissions
       - id: admin-grant
@@ -162,6 +165,9 @@ personas:
         rule: Read-only administrators view data-lake settings
       - id: roadmin-list-permissions
         op: list_permissions
+        # Serial: under the parallel pool, ListPermissions on the S3 Tables catalogs stayed
+        # throttled (429) for the whole retry window (T055 runs e834cf, 0fd91a)
+        phase: scenario
         expect: allowed
         rule: Read-only administrators view permissions
       - id: roadmin-list-databases
@@ -926,3 +932,618 @@ personas:
         expect: denied
         rule: spec 003 FR-025 - removing a share revokes consumer access
 
+
+  # ---------------------------------------------------------------- spec 004 FR-017 (ABAC)
+  # Tenant alpha maps the session tag Department to the domain label: Finance -> finance,
+  # FinOps -> finance and operations (verify/fixture/abac.tf). The tag source abac_idp sets each
+  # case's session_tags, as a federation provider would; each case is a new session. ABAC tables
+  # (internal/seed): alpha/curated fin_orders (finance, 20 rows; ssn restricted, gdpr_note under an
+  # undesignated regulation), ops_metrics (operations, 10), mkt_leads (marketing, 10);
+  # alpha/raw emp_hours (finance, employee_id e1 and e2, 3 rows each) and team_notes (finance, 4,
+  # no employee_id); beta/curated fin_orders. Native grants follow the labels through the
+  # reconciler, so positive native cases wait up to its 5-minute SLO.
+  - key: abac_idp
+    cases:
+      - id: abac-idp-tags-eligible
+        style: label
+        op: assume_attribute_role
+        assume: { role: abac_ng, tags: { Department: Finance, Employment: Employee } }
+        expect: allowed
+        rule: FR-013 - the declared tag source may tag an eligible session (control for the denials)
+      - id: abac-idp-eligibility-session-tag
+        style: label
+        op: assume_attribute_role
+        assume: { role: abac_ng, tags: { "lakehouse:abac-eligible:alpha": "true", Department: Finance } }
+        expect: denied
+        rule: FR-007 - eligibility is an IAM tag set by the owner, never a session tag (DenyEligibilitySessionTag)
+
+  # attribute_role method (mapping dept_ar; dept_describe is describe-only in alpha/raw)
+  - key: abac_ar
+    via: abac_idp
+    cases:
+      # Case 1
+      - id: abac-ar-finance-reads
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: allowed
+        expect_rows: { count: 20 }
+        rule: FR-005 - a tag value reaches exactly the labels it translates to
+      - id: abac-ar-finance-no-operations
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: count
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: denied
+        rule: FR-005 - Finance does not translate to operations
+      - id: abac-ar-finance-no-marketing
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: count
+        resource: { tenant: alpha, table: mkt_leads }
+        expect: denied
+        rule: FR-005 - unmapped domains stay out of reach
+      - id: abac-ar-finance-no-general
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: count
+        resource: { tenant: alpha, table: orders }
+        expect: denied
+        rule: FR-005 - tables outside the translated domain stay out of reach
+      - id: abac-ar-finance-lists-no-operations
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: list_tables
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: absent
+        rule: FR-005 - other domains' tables are not even listed
+      - id: abac-ar-finance-no-operations-role
+        style: label
+        session_tags: { Department: Finance }
+        op: assume_attribute_role
+        assume: { role: dept_ar/operations }
+        expect: denied
+        rule: FR-005 - only the attribute roles a tag value translates to accept the session
+      # Case 2
+      - id: abac-ar-finops-finance
+        style: label
+        session_tags: { Department: FinOps }
+        attribute_role: dept_ar/finance
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: allowed
+        expect_rows: { count: 20 }
+        rule: FR-005 - a tag value translating to two labels reaches both
+      - id: abac-ar-finops-operations
+        style: label
+        session_tags: { Department: FinOps }
+        attribute_role: dept_ar/operations
+        op: count
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: allowed
+        expect_rows: { count: 10 }
+        rule: FR-005 - a tag value translating to two labels reaches both
+      - id: abac-ar-finops-no-marketing
+        style: label
+        session_tags: { Department: FinOps }
+        attribute_role: dept_ar/operations
+        op: count
+        resource: { tenant: alpha, table: mkt_leads }
+        expect: denied
+        rule: FR-005 - unmapped domains stay out of reach
+      # Case 3: a changed tag takes effect at the next session, with no platform apply (FR-010)
+      - id: abac-ar-tag-unmapped-before
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: allowed
+        rule: FR-010 - the session before the change reads finance
+      - id: abac-ar-tag-unmapped-after
+        style: label
+        phase: scenario
+        session_tags: { Department: Marketing }
+        op: assume_attribute_role
+        assume: { role: dept_ar/finance }
+        expect: denied
+        rule: FR-010 - the next session with an unmapped value reaches nothing
+      - id: abac-ar-tag-switch-finance
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance }
+        op: assume_attribute_role
+        assume: { role: dept_ar/operations }
+        expect: denied
+        rule: FR-010 - Finance reaches finance only
+      - id: abac-ar-tag-switch-finops
+        style: label
+        phase: scenario
+        session_tags: { Department: FinOps }
+        attribute_role: dept_ar/operations
+        op: count
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: allowed
+        rule: FR-010 - the next session as FinOps adds operations
+      - id: abac-ar-tag-switch-back
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance }
+        op: assume_attribute_role
+        assume: { role: dept_ar/operations }
+        expect: denied
+        rule: FR-010 - back to Finance loses operations again
+      # Case 4
+      - id: abac-ar-missing-tag
+        style: label
+        op: assume_attribute_role
+        assume: { role: dept_ar/finance }
+        expect: denied
+        rule: FR-006 - a session without the mapped tag gets nothing
+      - id: abac-ar-tag-case
+        style: label
+        session_tags: { Department: finance }
+        op: assume_attribute_role
+        assume: { role: dept_ar/finance }
+        expect: denied
+        rule: FR-006 - tag values match exactly, case included
+      # Case 5
+      - id: abac-ar-other-tenant
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: count
+        resource: { tenant: beta, table: fin_orders }
+        expect: denied
+        rule: FR-009 - a mapping never crosses its tenant
+      # Case 6
+      - id: abac-ar-restricted-column
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: select_columns
+        resource: { tenant: alpha, table: fin_orders, columns: [ssn] }
+        expect: denied
+        rule: FR-005 - columns above the mapping's sensitivity values stay hidden
+      - id: abac-ar-regulated-column
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: select_columns
+        resource: { tenant: alpha, table: fin_orders, columns: [gdpr_note] }
+        expect: denied
+        rule: FR-005 - columns under an undesignated regulation stay hidden
+      - id: abac-ar-select-star
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: select
+        resource: { tenant: alpha, table: fin_orders }
+        expect: absent
+        absent_columns: [ssn, gdpr_note]
+        rule: FR-005 - SELECT * omits hidden columns
+      # Case 7
+      - id: abac-ar-self-tag
+        style: label
+        session_tags: { Department: Finance }
+        op: assume_attribute_role
+        assume: { role: abac_ar, tags: { Department: Finance } }
+        expect: denied
+        rule: FR-013 - an eligible session cannot set its own mapped tag (DenyMappedTagsFromOthers)
+      # Case 8
+      - id: abac-ar-insert
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: insert
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-008 - attribute access is read-only
+      - id: abac-ar-alter
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: alter_table
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-008 - attribute access cannot change schemas
+      - id: abac-ar-add-lf-tags
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: add_lf_tags
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-008 - attribute access cannot relabel data
+      - id: abac-ar-grant
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: grant
+        resource: { tenant: alpha, table: fin_orders, grantee: control }
+        expect: denied
+        rule: FR-008 - attribute access cannot grant
+      # Describe-only mapping (T079)
+      - id: abac-ar-describe-lists
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_describe/finance
+        op: list_tables
+        resource: { tenant: alpha, zone: raw, table: emp_hours }
+        expect: allowed
+        rule: FR-020 - a describe-only mapping lists the tables it reaches
+      - id: abac-ar-describe-no-select
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_describe/finance
+        op: count
+        resource: { tenant: alpha, zone: raw, table: emp_hours }
+        expect: denied
+        rule: FR-020 - a describe-only mapping never reads data
+      # Audit and latency
+      - id: abac-ar-audit
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: audit_lookup
+        resource: { tenant: alpha, table: fin_orders }
+        expect: match
+        rule: SLO Audit completeness - the attribute-role read and its role assumption are in CloudTrail
+      - id: abac-ar-latency
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: abac_latency
+        resource: { tenant: alpha, table: fin_orders }
+        compare: { persona: reader_single, max_delta_ms: 2000 }
+        # Serial, so planning time is measured without the parallel pool's load (T055 run 0fd91a)
+        phase: scenario
+        expect: match
+        rule: NFR Performance - planning time within 2 s of a static reader on the same table
+
+  # native_grant method (mapping dept_ng requires Employment=Employee; emp_rows filters rows by
+  # the EmployeeId session tag in alpha/raw)
+  - key: abac_ng
+    via: abac_idp
+    cases:
+      # Case 1
+      - id: abac-ng-finance-reads
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: allowed
+        expect_rows: { count: 20 }
+        within_seconds: 300
+        rule: FR-005 - a tag value reaches exactly the labels it translates to
+      - id: abac-ng-finance-no-operations
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: denied
+        rule: FR-005 - Finance does not translate to operations
+      - id: abac-ng-finance-no-marketing
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: mkt_leads }
+        expect: denied
+        rule: FR-005 - unmapped domains stay out of reach
+      - id: abac-ng-finance-no-general
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: orders }
+        expect: denied
+        rule: FR-005 - tables outside the translated domain stay out of reach
+      - id: abac-ng-finance-lists-no-operations
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: list_tables
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: absent
+        rule: FR-005 - other domains' tables are not even listed
+      # Case 2
+      - id: abac-ng-finops-finance
+        style: label
+        session_tags: { Department: FinOps, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: allowed
+        expect_rows: { count: 20 }
+        within_seconds: 300
+        rule: FR-005 - a tag value translating to two labels reaches both
+      - id: abac-ng-finops-operations
+        style: label
+        session_tags: { Department: FinOps, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: allowed
+        expect_rows: { count: 10 }
+        within_seconds: 300
+        rule: FR-005 - a tag value translating to two labels reaches both
+      - id: abac-ng-finops-no-marketing
+        style: label
+        session_tags: { Department: FinOps, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: mkt_leads }
+        expect: denied
+        rule: FR-005 - unmapped domains stay out of reach
+      # Case 3: a changed tag takes effect at the next session, with no platform apply (FR-010)
+      - id: abac-ng-tag-unmapped-before
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: allowed
+        rule: FR-010 - the session before the change reads finance
+      - id: abac-ng-tag-unmapped-after
+        style: label
+        phase: scenario
+        session_tags: { Department: Marketing, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-010 - the next session with an unmapped value reaches nothing
+      - id: abac-ng-tag-switch-finance
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: denied
+        rule: FR-010 - Finance reaches finance only
+      - id: abac-ng-tag-switch-finops
+        style: label
+        phase: scenario
+        session_tags: { Department: FinOps, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: allowed
+        rule: FR-010 - the next session as FinOps adds operations
+      - id: abac-ng-tag-switch-back
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: ops_metrics }
+        expect: denied
+        rule: FR-010 - back to Finance loses operations again
+      # Case 4
+      - id: abac-ng-missing-tag
+        style: label
+        session_tags: { Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-006 - a session without the mapped tag gets nothing
+      - id: abac-ng-tag-case
+        style: label
+        session_tags: { Department: finance, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-006 - tag values match exactly, case included
+      # Required session tag (T072)
+      - id: abac-ng-no-employment
+        style: label
+        session_tags: { Department: Finance }
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-006 - a required session tag that is missing grants nothing
+      - id: abac-ng-contractor
+        style: label
+        session_tags: { Department: Finance, Employment: Contractor }
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-006 - a required session tag with another value grants nothing
+      # Case 5
+      - id: abac-ng-other-tenant
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: count
+        resource: { tenant: beta, table: fin_orders }
+        expect: denied
+        denied_by: lake_formation
+        rule: FR-009 - a mapping never crosses its tenant
+      # Case 6
+      - id: abac-ng-restricted-column
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: select_columns
+        resource: { tenant: alpha, table: fin_orders, columns: [ssn] }
+        expect: denied
+        rule: FR-005 - columns above the mapping's sensitivity values stay hidden
+      - id: abac-ng-regulated-column
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: select_columns
+        resource: { tenant: alpha, table: fin_orders, columns: [gdpr_note] }
+        expect: denied
+        rule: FR-005 - columns under an undesignated regulation stay hidden
+      - id: abac-ng-select-star
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: select
+        resource: { tenant: alpha, table: fin_orders }
+        expect: absent
+        absent_columns: [ssn, gdpr_note]
+        rule: FR-005 - SELECT * omits hidden columns
+      # Case 7 and the FR-013 release gate (T072): any grant here fails the run
+      - id: abac-ng-self-tag
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: assume_attribute_role
+        assume: { role: abac_ng, tags: { Department: Finance } }
+        expect: denied
+        rule: FR-013 - an eligible session cannot set its own mapped tag
+      - id: abac-ng-self-tag-employee-id
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: assume_attribute_role
+        assume: { role: abac_ng, tags: { EmployeeId: e1 } }
+        expect: denied
+        rule: FR-013 - an eligible session cannot set the row filter's tag
+      - id: abac-ng-self-tag-employment
+        style: label
+        session_tags: { Department: Finance }
+        op: assume_attribute_role
+        assume: { role: abac_ng, tags: { Employment: Employee } }
+        expect: denied
+        rule: FR-013 - an eligible session cannot set a required tag
+      - id: abac-ng-attribute-role
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: assume_attribute_role
+        assume: { role: dept_ar/finance }
+        expect: denied
+        rule: FR-007 - attribute roles trust only their mapping's eligible principals
+      # Case 8
+      - id: abac-ng-insert
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance, Employment: Employee }
+        op: insert
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-008 - attribute access is read-only
+      - id: abac-ng-alter
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance, Employment: Employee }
+        op: alter_table
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-008 - attribute access cannot change schemas
+      - id: abac-ng-add-lf-tags
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: add_lf_tags
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-008 - attribute access cannot relabel data
+      - id: abac-ng-grant
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: grant
+        resource: { tenant: alpha, table: fin_orders, grantee: control }
+        expect: denied
+        rule: FR-008 - attribute access cannot grant
+      # Row filter from a session tag (T079)
+      - id: abac-ng-rows-e1
+        style: label
+        session_tags: { Department: Finance, EmployeeId: e1 }
+        op: count
+        resource: { tenant: alpha, zone: raw, table: emp_hours }
+        expect: allowed
+        expect_rows: { count: 3 }
+        within_seconds: 300
+        rule: FR-020 - the row filter reads the session's EmployeeId
+      - id: abac-ng-rows-no-employee-id
+        style: label
+        session_tags: { Department: Finance }
+        op: count
+        resource: { tenant: alpha, zone: raw, table: emp_hours }
+        expect: allowed
+        expect_rows: { count: 0 }
+        within_seconds: 300
+        rule: FR-020 - without the filter's tag no row matches (fails closed)
+      - id: abac-ng-rows-no-column
+        style: label
+        session_tags: { Department: Finance, EmployeeId: e1 }
+        op: count
+        resource: { tenant: alpha, zone: raw, table: team_notes }
+        expect: allowed
+        expect_rows: { count: 0 }
+        within_seconds: 300
+        rule: FR-020 - a table without the filter's column returns no rows
+      # Equivalence, re-derivation, audit, and latency
+      - id: abac-equivalence-finance
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: abac_equivalence
+        resource: { tenant: alpha }
+        compare: { persona: abac_ar, attribute_roles: [dept_ar/finance, dept_ar/operations] }
+        expect: match
+        rule: FR-011 - both methods expose the same tables and columns for Finance
+      - id: abac-equivalence-finops
+        style: label
+        session_tags: { Department: FinOps, Employment: Employee }
+        op: abac_equivalence
+        resource: { tenant: alpha }
+        compare: { persona: abac_ar, attribute_roles: [dept_ar/finance, dept_ar/operations] }
+        expect: match
+        rule: FR-011 - both methods expose the same tables and columns for FinOps
+      - id: abac-ng-rederive
+        style: label
+        phase: scenario
+        session_tags: { Department: Finance, Employment: Employee }
+        op: invoke_reconciler_wait
+        resource: { tenant: alpha, table: fin_new }
+        relabel: { from: finance, to: marketing }
+        within_seconds: 300
+        expect: match
+        rule: NFR Performance - a new or relabeled table is re-derived within 5 minutes (SLO Re-derivation)
+      - id: abac-ng-audit
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: audit_lookup
+        resource: { tenant: alpha, table: fin_orders }
+        expect: match
+        rule: SLO Audit completeness - the read and the tagged AssumeRole are in CloudTrail
+      - id: abac-ng-latency
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: abac_latency
+        resource: { tenant: alpha, table: fin_orders }
+        compare: { persona: reader_single, max_delta_ms: 2000 }
+        # Serial, so planning time is measured without the parallel pool's load (T055 run 0fd91a)
+        phase: scenario
+        expect: match
+        rule: NFR Performance - planning time within 2 s of a static reader on the same table
+
+  # Case 9: not eligible, same tags
+  - key: abac_other
+    via: abac_idp
+    cases:
+      - id: abac-other-native
+        style: label
+        session_tags: { Department: Finance, Employment: Employee }
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: denied
+        rule: FR-007 - a principal without the eligibility tag gains nothing from mapped tags
+      - id: abac-other-attribute-role
+        style: label
+        session_tags: { Department: Finance }
+        op: assume_attribute_role
+        assume: { role: dept_ar/finance }
+        expect: denied
+        rule: FR-007 - attribute roles trust only their mapping's eligible principals
+      - id: abac-other-chained-tag
+        style: label
+        session_tags: { Department: Finance }
+        op: assume_attribute_role
+        assume: { role: abac_ar, tags: { Department: Finance } }
+        expect: denied
+        rule: FR-013 - a role outside the trusted sources cannot pass mapped tags down a chain
+      - id: abac-other-chained-employee-id
+        style: label
+        session_tags: { Department: Finance }
+        op: assume_attribute_role
+        assume: { role: abac_ng, tags: { EmployeeId: e1, Department: Finance } }
+        expect: denied
+        rule: FR-013 - a role outside the trusted sources cannot set the row filter's tag

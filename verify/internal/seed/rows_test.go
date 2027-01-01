@@ -26,7 +26,8 @@ func TestRowsDeterministicAndCounted(t *testing.T) {
 	if RegionCount("EU", "US") != 150 || RegionCount("EU") != 80 {
 		t.Error("region counts")
 	}
-	for table, n := range map[string]int{"customers": 50, "scratch": 5} {
+	// The ABAC tables' counts match the fixture's rows (verify/fixture/abac.tf)
+	for table, n := range map[string]int{"customers": 50, "scratch": 5, "fin_orders": 20, "ops_metrics": 10, "mkt_leads": 10, "emp_hours": 6, "team_notes": 4} {
 		r, err := Rows(table)
 		if err != nil || len(r) != n {
 			t.Errorf("%s: %d rows, %v", table, len(r), err)
@@ -54,5 +55,20 @@ func TestRecordConvertsFixtureTypes(t *testing.T) {
 	defer rec.Release()
 	if rec.NumRows() != 200 || rec.NumCols() != 6 {
 		t.Errorf("record shape %dx%d", rec.NumRows(), rec.NumCols())
+	}
+}
+
+// TestEmpHoursSplitsEmployees: the row filter cases expect three rows each for e1 and e2
+func TestEmpHoursSplitsEmployees(t *testing.T) {
+	rows, err := Rows("emp_hours")
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, r := range rows {
+		counts[r["employee_id"].(string)]++
+	}
+	if !reflect.DeepEqual(counts, map[string]int{"e1": 3, "e2": 3}) {
+		t.Errorf("employee counts: %v", counts)
 	}
 }

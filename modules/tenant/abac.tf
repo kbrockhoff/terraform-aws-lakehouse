@@ -76,14 +76,16 @@ resource "time_sleep" "abac_role_propagation" {
 
 locals {
   abac_reconciler_name = "${local.name_prefix}-${var.name}-abac-reconciler"
-  # DESCRIBE on every value of the LF-tag keys the reconciler reads to evaluate resource labels
-  abac_reconciler_tag_values = merge(
-    { (local.tenant_tag_key) = ["member"] },
-    { (var.platform.lf_tags.zone.key) = var.platform.lf_tags.zone.values },
-    { (var.platform.lf_tags.sensitivity.key) = var.platform.lf_tags.sensitivity.values },
-    { (var.platform.lf_tags.domain.key) = var.platform.lf_tags.domain.values },
-    { for r, key in var.platform.lf_tags.regulations : key => ["no", "yes"] },
-  )
+  # The reconciler reads LF-tags as a Lake Formation read-only admin, which needs no tag grants
+  # (T055 probe 2027-01-01). Row filters need the RLS rights below: the tenant tag value and the
+  # zones of the row-filter mappings make up each attachment expression.
+  abac_rls_zones = sort(distinct(flatten([for m in values(local.abac_native_mappings) : m.zones if m.row_filter != null])))
+  # One "<permission><TAB><resource JSON>" line per grant, the script's input format
+  abac_rls_grants = length(local.abac_rls_zones) == 0 ? [] : [
+    "CREATE_RLS_POLICY\t${jsonencode({ Catalog = {} })}",
+    "MANAGE_TAG_POLICY\t${jsonencode({ LFTag = { CatalogId = local.account_id, TagKey = local.tenant_tag_key, TagValues = ["member"] } })}",
+    "MANAGE_TAG_POLICY\t${jsonencode({ LFTag = { CatalogId = local.account_id, TagKey = var.platform.lf_tags.zone.key, TagValues = local.abac_rls_zones } })}",
+  ]
 }
 
 module "abac_reconciler" {
@@ -104,6 +106,7 @@ module "abac_reconciler" {
   alarms_enabled           = local.effective.alarms_enabled
   alarm_sns_topic_arn      = var.platform.alarm_sns_topic_arn
   permissions_boundary_arn = local.effective.abac_permissions_boundary_arn
+  role_name                = var.abac_reconciler_role_name
   tags                     = local.tags
 
   # The invocation input carries these IDs, so the reconcile runs after the scope grants, and the
@@ -111,7 +114,7 @@ module "abac_reconciler" {
   grants_ready = concat(
     aws_lakeformation_permissions.abac_reconciler_database[*].id,
     aws_lakeformation_permissions.abac_reconciler_table[*].id,
-    [for g in aws_lakeformation_permissions.abac_reconciler_tag : g.id],
+    terraform_data.abac_reconciler_rls[*].id,
   )
 }
 
@@ -177,20 +180,51 @@ resource "aws_lakeformation_permissions" "abac_reconciler_table" {
   depends_on = [aws_lakeformation_resource_lf_tags.database, aws_lakeformation_lf_tag.tenant, terraform_data.admin_guard]
 }
 
-resource "aws_lakeformation_permissions" "abac_reconciler_tag" {
-  for_each = local.abac_native_enabled ? local.abac_reconciler_tag_values : {}
+# Row-filter (RLS) rights, granted through the AWS CLI: hashicorp/aws and awscc both reject
+# CREATE_RLS_POLICY, and the provider cannot revoke an LF-tag grant held by a read-only admin
+# (awslkhs-33w4.2, awslkhs-33w4.3). The step runs with the environment's credentials, which must be
+# the deployer's (a data-lake admin) in this account; the script refuses any other account. A
+# changed zone set replaces it: the old rights are revoked, then the new ones granted. Destroy
+# revokes after the reconciler's revoke_all, which waits on this step through grants_ready.
+resource "terraform_data" "abac_reconciler_rls" {
+  count = local.abac_native_enabled && length(local.abac_rls_grants) > 0 ? 1 : 0
 
-  principal   = time_sleep.abac_reconciler_role[0].triggers.role_arn
-  permissions = ["DESCRIBE"]
+  triggers_replace = {
+    account_id = local.account_id
+    region     = local.region
+    principal  = time_sleep.abac_reconciler_role[0].triggers.role_arn
+    grants     = join("\n", local.abac_rls_grants)
+    script     = "${path.module}/scripts/abac-rls-grants.sh"
+  }
 
-  lf_tag {
-    catalog_id = local.account_id
-    key        = each.key
-    values     = each.value
+  provisioner "local-exec" {
+    command     = self.triggers_replace.script
+    interpreter = ["bash"]
+    environment = {
+      ACTION        = "grant"
+      ACCOUNT_ID    = self.triggers_replace.account_id
+      REGION        = self.triggers_replace.region
+      PRINCIPAL_ARN = self.triggers_replace.principal
+      GRANTS        = self.triggers_replace.grants
+    }
+  }
+
+  provisioner "local-exec" {
+    when        = destroy
+    command     = self.triggers_replace.script
+    interpreter = ["bash"]
+    environment = {
+      ACTION        = "revoke"
+      ACCOUNT_ID    = self.triggers_replace.account_id
+      REGION        = self.triggers_replace.region
+      PRINCIPAL_ARN = self.triggers_replace.principal
+      GRANTS        = self.triggers_replace.grants
+    }
   }
 
   depends_on = [aws_lakeformation_lf_tag.tenant, terraform_data.admin_guard]
 }
+
 
 # ----
 # Trust guidance for operator-owned eligible principals (FR-013; T034, T070, T078)
@@ -329,7 +363,8 @@ module "abac_eligible_check" {
   source = "../abac-eligible-check"
   for_each = {
     for p, g in local.abac_eligible_guidance : element(split("/", p), length(split("/", p)) - 1) => merge(g, { arn = p })
-    if can(regex("^arn:[^:]+:iam::[0-9]{12}:role/", p))
+    # abac_config.eligible_trust_check: a caller's depends_on on the module cycles with the check
+    if can(regex("^arn:[^:]+:iam::[0-9]{12}:role/", p)) && local.effective.abac_eligible_trust_check
   }
 
   tenant              = var.name

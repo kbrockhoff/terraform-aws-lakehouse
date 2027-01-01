@@ -260,10 +260,13 @@ locals {
   # not find its own marked grants (sandbox S6). Read-only admins cannot grant; the reconciler's
   # grantable scope stays bounded by its tenant LF-TBAC grants. The names are predictable, so the
   # settings do not wait on the tenant modules.
-  abac_reconciler_role_arns = sort([
-    for t, cfg in var.tenants : "arn:${local.partition}:iam::${local.account_id}:role/${local.name_prefix}-${t}-abac-reconciler"
+  abac_reconciler_tenants = sort([
+    for t, cfg in var.tenants : t
     if anytrue([for m in values(merge(cfg.attribute_mappings, try(var.abac_attribute_mappings[t], {}))) : m.method == "native_grant"])
   ])
+  abac_reconciler_role_arns = [
+    for t in local.abac_reconciler_tenants : "arn:${local.partition}:iam::${local.account_id}:role/${local.name_prefix}-${t}-abac-reconciler"
+  ]
 
   # Every tenant persona known to the root; per-caller catalog encryption grants them key use.
   # Standalone tenants' personas are added through additional_key_user_arns.
@@ -321,6 +324,7 @@ locals {
       abac_permissions_boundary_arn      = var.account_settings_config.permissions_boundary_arn
       abac_role_budget                   = var.abac_config.role_budget
       abac_trust_policy_max_chars        = var.abac_config.trust_policy_max_chars
+      abac_eligible_trust_check          = var.abac_config.eligible_trust_check
     }
     shared_storage_classification = local.shared_storage_classification
     zones = {

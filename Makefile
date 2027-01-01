@@ -1,7 +1,7 @@
 # Terraform Brockhoff Module Makefile
 # Optimized for AI agents to reduce LLM calls and token usage
 
-.PHONY: help validate test clean format docs all status pre-commit lint check security-scan plan-examples destroy-examples test-providers test-defaults test-complete test-enabled-false test-tenancy test-account-settings test-abac test-standalone test-deployer test-secondary test-validation test-verify test-verify-fixture lint-verify lint-reconciler test-abac-reconciler verify-dist verify-build verify-new-run verify-consumer-admin verify-upgrade verify-upgrade-check verify-init verify-up verify-seed verify-run verify-apply verify-down verify-full verify-detect verify-cleanup verify-probe verify-probe-audit
+.PHONY: help validate test clean format docs all status pre-commit lint check security-scan plan-examples destroy-examples test-providers test-defaults test-complete test-enabled-false test-tenancy test-account-settings test-abac test-standalone test-deployer test-secondary test-validation test-verify test-verify-fixture lint-verify lint-reconciler test-abac-reconciler verify-dist verify-build verify-new-run verify-consumer-admin verify-upgrade verify-upgrade-check verify-init verify-up verify-seed verify-run verify-apply verify-down verify-abac-teardown-check verify-full verify-detect verify-cleanup verify-probe verify-probe-audit
 
 # Default target
 .DEFAULT_GOAL := help
@@ -292,11 +292,19 @@ verify-down: check-aws verify-build verify-init ## Destroy the fixture, sweep le
 	@$(LFVERIFY) check-target --run-id $(RUN_ID) --out $(VERIFY_OUT) || { echo "$(RED)✗ Not tearing down run $(RUN_ID) with these credentials$(RESET)"; exit 1; }
 	@# Stage 1 removes the table-level labels, grants, and filters while their tables exist; then
 	@# the seeded tables are dropped, because namespaces holding tables cannot be destroyed
+	@rm -f $(VERIFY_OUT)/.abac-teardown-failed
 	@$(VERIFY_TF) apply -input=false -auto-approve $(VERIFY_VARS) -var stage=1 || echo "$(YELLOW)⚠ stage 1 apply failed; continuing teardown$(RESET)"
+	@# Stage 1 also removes the ABAC mappings; the reconciler must have revoked its grants. A
+	@# failure is recorded and teardown goes on, so nothing is left behind (spec 004 FR-018)
+	@$(MAKE) -s verify-abac-teardown-check RUN_ID=$(RUN_ID) || touch $(VERIFY_OUT)/.abac-teardown-failed
 	@$(LFVERIFY) cleanup --tables-only --run-id $(RUN_ID) --out $(VERIFY_OUT)
 	@$(VERIFY_TF) destroy -input=false -auto-approve $(VERIFY_VARS) -var stage=2 || echo "$(YELLOW)⚠ terraform destroy failed; cleanup sweeps by prefix$(RESET)"
 	@$(LFVERIFY) cleanup --run-id $(RUN_ID) --out $(VERIFY_OUT)
+	@test ! -f $(VERIFY_OUT)/.abac-teardown-failed || { echo "$(RED)✗ conditioned ABAC grants survived the mappings' removal (FR-018); run $(RUN_ID) is torn down$(RESET)"; exit 1; }
 	@echo "$(GREEN)✓ Run $(RUN_ID) torn down$(RESET)"
+
+verify-abac-teardown-check: verify-build ## Fail if conditioned ABAC grants remain on the run's catalogs (RUN_ID=...; after the mappings are removed)
+	@$(LFVERIFY) abac-teardown-check --manifest $(VERIFY_MANIFEST)
 
 verify-full: check-aws ## Full mode: new run, deploy, seed, run, and always tear down
 	@$(MAKE) -s verify-new-run

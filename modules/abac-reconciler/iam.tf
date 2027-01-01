@@ -43,6 +43,8 @@ data "aws_iam_policy_document" "trust" {
 }
 
 resource "aws_iam_role" "this" {
+  count = var.role_name == "" ? 1 : 0
+
   name                 = var.name
   description          = "Lake Formation ABAC reconciler for tenant ${var.tenant}"
   assume_role_policy   = data.aws_iam_policy_document.trust.json
@@ -113,8 +115,19 @@ data "aws_iam_policy_document" "this" {
   }
 }
 
+# Spec 004 T055: the role became optional (role_name)
+moved {
+  from = aws_iam_role.this
+  to   = aws_iam_role.this[0]
+}
+
+locals {
+  role_name = var.role_name != "" ? var.role_name : aws_iam_role.this[0].name
+  role_arn  = var.role_name != "" ? "arn:${var.partition}:iam::${var.account_id}:role/${var.role_name}" : aws_iam_role.this[0].arn
+}
+
 resource "aws_iam_role_policy" "this" {
   name   = "abac-reconciler"
-  role   = aws_iam_role.this.id
+  role   = local.role_name
   policy = data.aws_iam_policy_document.this.json
 }

@@ -232,7 +232,10 @@ func TestS3TablesCatalogCreatedFirst(t *testing.T) {
 	checked := 0
 	for _, n := range nodes {
 		m := instance.FindStringSubmatch(n)
-		if m == nil || n == step || strings.Contains(n, ".data.") || (m[1] == "terraform_data" && strings.HasSuffix(m[2], "_guard")) {
+		// The ABAC reconciler roles (spec 004) precede the account settings, which list them as
+		// read-only admins; IAM roles need no catalog
+		if m == nil || n == step || strings.Contains(n, ".data.") || (m[1] == "terraform_data" && strings.HasSuffix(m[2], "_guard")) ||
+			strings.Contains(n, ".aws_iam_role.abac_reconciler[") || strings.Contains(n, ".time_sleep.abac_reconciler_role[") {
 			continue
 		}
 		checked++

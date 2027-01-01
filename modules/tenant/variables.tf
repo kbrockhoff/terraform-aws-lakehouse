@@ -31,6 +31,7 @@ variable "platform" {
       abac_permissions_boundary_arn      = optional(string, "")
       abac_role_budget                   = optional(number, 1000)
       abac_trust_policy_max_chars        = optional(number, 2048)
+      abac_eligible_trust_check          = optional(bool, true)
     })
     shared_storage_classification = string
     zones = map(object({
@@ -482,6 +483,13 @@ variable "tenant" {
     error_message = "Tenant ${var.name}: row_filter requires method = native_grant and access = read, non-empty columns with Glue primitive types, an expression of at most 2048 characters, and no $${context.iam.<key>} starting with aws: or lakehouse:. Offending: ${join("; ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if !(m.row_filter == null || (m.method == "native_grant" && m.access == "read" && length(m.row_filter.columns) > 0 && length(m.row_filter.expression) <= 2048 && alltrue([for c, t in m.row_filter.columns : can(regex("^(?i)(string|varchar(\\([0-9]+\\))?|char\\([0-9]+\\)|int|integer|bigint|smallint|tinyint|boolean|date|timestamp|double|float|decimal\\([0-9]+, ?[0-9]+\\))$", t))]) && alltrue([for key in flatten(regexall("\\$\\{context\\.iam\\.([^}]+)\\}", m.row_filter.expression)) : !can(regex("^(?i)(aws|lakehouse):", key))])))])}."
   }
 
+  # Lake Formation substitutes the dynamic attribute as a typed value: quoted, it is a literal
+  # string that matches no row (T055 run e834cf; sandbox S8 used it unquoted)
+  validation {
+    condition     = alltrue([for m in values(merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {}))) : m.row_filter == null || !can(regex("['\"]\\$\\{context\\.iam\\.", m.row_filter.expression))])
+    error_message = "Tenant ${var.name}: write $${context.iam.<key>} in a row_filter expression without quotes (employee_id = $${context.iam.EmployeeId}); quoted, Lake Formation compares the column with the literal text. Offending: ${join(", ", [for k, m in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k if m.row_filter != null && can(regex("['\"]\\$\\{context\\.iam\\.", try(m.row_filter.expression, "")))])}."
+  }
+
   # Rule 13: two mappings may not drive one label from different keys for the same principal
   validation {
     condition = alltrue(flatten([
@@ -521,6 +529,12 @@ variable "tenant" {
     ]))
     error_message = "Tenant ${var.name}: an eligible principal of a row-filtered mapping is also a reader, or is eligible in another mapping with a different row_filter in overlapping zones; Lake Formation unions grants, so the filter would be bypassed (FR-020). Offending mappings: ${join(", ", [for k1, m1 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k1 if m1.row_filter != null && !alltrue([for a in m1.eligible_principals : !contains([for r in values(var.tenant.readers) : r.principal_arn], a) && alltrue([for k2, m2 in merge(var.tenant.attribute_mappings, try(var.abac_attribute_mappings[var.name], {})) : k1 == k2 || !contains(m2.eligible_principals, a) || m1.row_filter == m2.row_filter || length(setintersection(coalesce(m1.zones, coalesce(var.tenant.zones, keys(var.platform.zones))), coalesce(m2.zones, coalesce(var.tenant.zones, keys(var.platform.zones))))) == 0])])])}."
   }
+}
+
+variable "abac_reconciler_role_name" {
+  description = "Execution role for the native_grant reconciler, created by the platform root so it can be a Lake Formation read-only admin before this tenant applies. Empty (standalone tenants) creates the role here; the platform owner must then add it to read_only_admin_principal_arns."
+  type        = string
+  default     = ""
 }
 
 variable "abac_attribute_mappings" {

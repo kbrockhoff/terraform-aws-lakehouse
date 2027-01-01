@@ -39,7 +39,9 @@ type Runner struct {
 	StaticOnly bool
 	// Restore re-creates a fixture table after a drop case removed it (full mode)
 	Restore func(ctx context.Context, t manifest.Target) error
-	Log     func(format string, a ...any)
+	// CloudTrail, as the runner, serves the audit_lookup op (spec 004)
+	CloudTrail CloudTrailAPI
+	Log        func(format string, a ...any)
 
 	scanned atomic.Int64
 	mu      sync.Mutex
@@ -145,25 +147,6 @@ func (r *Runner) roleARN(p matrix.Persona) (string, error) {
 	return arn, nil
 }
 
-func (r *Runner) personaClients(ctx context.Context, key, roleARN string) (*ops.Clients, error) {
-	cfg, err := r.Assumer.Config(ctx, key, roleARN)
-	if err != nil {
-		return nil, err
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.clients == nil {
-		r.clients = map[string]*ops.Clients{}
-	}
-	// Clients share the assumer's refreshing credentials cache, so building them once is enough
-	if c, ok := r.clients[key]; ok {
-		return c, nil
-	}
-	c := ops.NewClients(cfg)
-	r.clients[key] = c
-	return c, nil
-}
-
 func (r *Runner) target(inst matrix.Instance) (manifest.Target, error) {
 	if r.Matrix.Mode == matrix.Probe {
 		res := inst.Case.Resource
@@ -217,7 +200,7 @@ func (r *Runner) execute(ctx context.Context, inst matrix.Instance) (res report.
 		return notRun(fmt.Sprintf("probe scan cap of %d bytes reached (FR-031)", r.Matrix.Defaults.ScanCapBytes))
 	}
 
-	pc, err := r.personaClients(ctx, inst.Persona.Key, roleARN)
+	pc, cfg, err := r.caseSession(ctx, inst, roleARN)
 	if err != nil {
 		return notRun(err.Error())
 	}
@@ -239,18 +222,26 @@ func (r *Runner) execute(ctx context.Context, inst matrix.Instance) (res report.
 		}
 	}
 
-	deadline := time.Now().Add(time.Duration(r.Matrix.Defaults.PositiveRetrySeconds) * time.Second)
+	retry := r.Matrix.Defaults.PositiveRetrySeconds
+	if c.WithinSeconds > 0 && !c.Op.IsAbac() {
+		// A per-case window, such as a native grant the reconciler derives after the labels
+		retry = c.WithinSeconds
+	}
+	deadline := time.Now().Add(time.Duration(retry) * time.Second)
+	transientDeadline := time.Now().Add(TransientRetrySeconds * time.Second)
 	delay := 2 * time.Second
 	var out ops.Result
 	var obs Observation
 	for {
-		out, obs = r.dispatch(ctx, pc, inst, t)
+		out, obs = r.dispatch(ctx, pc, cfg, inst, t)
 		if out.Cleanup != nil {
 			if err := out.Cleanup(context.WithoutCancel(ctx)); err != nil {
 				r.logf("WARNING: cleanup for %s failed: %v", inst.ID, err)
 			}
 		}
-		if !Retryable(c, out) || time.Now().Add(delay).After(deadline) {
+		next := time.Now().Add(delay)
+		again := (Retryable(c, out) && !next.After(deadline)) || (Transient(out) && !next.After(transientDeadline))
+		if !again {
 			break
 		}
 		sleep(ctx, delay)
@@ -260,7 +251,7 @@ func (r *Runner) execute(ctx context.Context, inst matrix.Instance) (res report.
 	if r.Matrix.Mode == matrix.Probe && slicesContainsOp(matrix.QueryOps, c.Op) {
 		out.Evidence = RedactQueryEvidence(out.Evidence)
 	}
-	res.Observed = report.Observed{Outcome: out.Outcome, Columns: out.Columns, RowCount: out.RowCount, ScanBytes: out.ScanBytes}
+	res.Observed = report.Observed{Outcome: out.Outcome, Columns: out.Columns, RowCount: out.RowCount, ScanBytes: out.ScanBytes, Latency: out.Latency}
 	res.Evidence = out.Evidence
 	res.Status, res.Reason = Evaluate(c, out, obs)
 	r.logf("%-10s %s", res.Status, inst.ID)

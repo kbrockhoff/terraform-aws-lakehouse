@@ -28,7 +28,10 @@ func TestStandaloneTenantMatchesPlatformApplied(t *testing.T) {
 	strip := func(changes map[string]interface{}, prefix string) []string {
 		var out []string
 		for addr := range changes {
-			if strings.HasPrefix(addr, prefix) && !strings.Contains(addr, "terraform_data.admin_guard") {
+			// A standalone tenant creates its ABAC reconciler role; the platform root creates it for
+			// platform-applied tenants, before the account settings list it (spec 004)
+			if strings.HasPrefix(addr, prefix) && !strings.Contains(addr, "terraform_data.admin_guard") &&
+				!strings.HasSuffix(addr, "module.abac_reconciler[0].aws_iam_role.this[0]") {
 				out = append(out, strings.TrimPrefix(addr, prefix))
 			}
 		}

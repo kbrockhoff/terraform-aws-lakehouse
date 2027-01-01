@@ -24,7 +24,7 @@ resource "aws_lambda_function" "this" {
   #checkov:skip=CKV_AWS_50:X-Ray tracing is off by design (plan Compute)
   function_name                  = var.name
   description                    = "Lake Formation ABAC reconciler for tenant ${var.tenant}"
-  role                           = aws_iam_role.this.arn
+  role                           = local.role_arn
   runtime                        = "python3.13"
   architectures                  = ["arm64"]
   handler                        = "reconciler.handler"

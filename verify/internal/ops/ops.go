@@ -47,6 +47,10 @@ type Result struct {
 	Permissions []string
 	// Mismatches lists the expected settings a check op found different (expect: match)
 	Mismatches []string
+	// PlanningMillis is the query engine's planning time for a query (spec 004 NFR Performance)
+	PlanningMillis int64
+	// Latency records what an ABAC op measured, in seconds or milliseconds as the key says
+	Latency map[string]float64
 	// Cleanup undoes an operation that changed state, such as an unexpectedly accepted grant.
 	// The runner always calls it when it is set.
 	Cleanup func(context.Context) error

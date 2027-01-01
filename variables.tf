@@ -635,6 +635,10 @@ variable "abac_config" {
     - session_duration_seconds: attribute-role session length; null uses the environment default.
     - reconciler_log_retention_days: ABAC reconciler log retention; null uses the environment default.
     - reconcile_schedule: reconciler safety schedule; null uses the environment default.
+    - eligible_trust_check: warn at plan when an eligible role's trust policy or eligibility tag
+      falls short (default true). Set false when a caller declares depends_on on this module:
+      Terraform cannot order the check's scoped role lookup after such a dependency and reports a
+      cycle.
   EOT
   type = object({
     role_budget                   = optional(number, 1000)
@@ -642,6 +646,7 @@ variable "abac_config" {
     session_duration_seconds      = optional(number)
     reconciler_log_retention_days = optional(number)
     reconcile_schedule            = optional(string)
+    eligible_trust_check          = optional(bool, true)
   })
   default  = {}
   nullable = false

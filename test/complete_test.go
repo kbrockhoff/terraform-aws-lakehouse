@@ -523,6 +523,10 @@ func TestCompleteExampleSecurityControls(t *testing.T) {
 			if principal == "" && moduleRole {
 				continue
 			}
+			// The reconciler role's ARN is derived from its name, so it is known at plan
+			if moduleRole && regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/[a-z0-9-]+-sales-abac-reconciler$`).MatchString(principal) {
+				continue
+			}
 			assert.True(t, allowed[principal], "%s grants to %s, which is not an input principal", addr, principal)
 		}
 	}

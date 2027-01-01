@@ -81,6 +81,12 @@ variable "grants_ready" {
   default     = []
 }
 
+variable "role_name" {
+  description = "Existing execution role to use, created by the caller with this module's trust (role_trust_json output pattern); empty creates the role here. The platform root creates it, because it must be a read-only admin before the tenant applies (sandbox run 6cc59a)."
+  type        = string
+  default     = ""
+}
+
 variable "permissions_boundary_arn" {
   description = "Permissions boundary for the execution role; empty for none."
   type        = string

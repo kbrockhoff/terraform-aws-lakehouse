@@ -18,3 +18,20 @@ personas:
         op: get_table
         resource: { tenant: alpha, table: customers }
         expect: allowed
+  # Spec 004: a tagged persona, chained to an attribute role
+  - key: abac_ar
+    via: abac_idp
+    cases:
+      - id: abac-ar-finance
+        style: label
+        session_tags: { Department: Finance }
+        attribute_role: dept_ar/finance
+        op: count
+        resource: { tenant: alpha, table: fin_orders }
+        expect: allowed
+      - id: abac-ar-self-tag
+        style: label
+        session_tags: { Department: Finance }
+        op: assume_attribute_role
+        assume: { role: abac_ar, tags: { Department: Finance } }
+        expect: denied

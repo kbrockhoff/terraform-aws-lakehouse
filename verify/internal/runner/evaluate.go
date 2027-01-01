@@ -133,6 +133,30 @@ func Retryable(c matrix.Case, res ops.Result) bool {
 	return c.Expect == matrix.Allowed && res.Outcome == classify.Denied
 }
 
+// transientMarkers are engine and API errors that say nothing about access: S3 Tables throttling
+// surfaced through Athena, Glue, or Lake Formation federation, and Athena internal errors. Run
+// e834cf lost 26 cases to them (T055).
+var transientMarkers = []string{
+	"Too Many Requests",
+	"ThrottlingException",
+	"Rate exceeded",
+	"SlowDown",
+	"INTERNAL_ERROR_QUERY_ENGINE",
+}
+
+// TransientRetrySeconds bounds how long a transient error is retried, whatever the expectation
+const TransientRetrySeconds = 180
+
+// Transient reports whether an errored result should be retried because the error is throttling
+// or an engine fault, not an access decision.
+func Transient(res ops.Result) bool {
+	if res.Outcome != classify.Error {
+		return false
+	}
+	text := res.Evidence.Code + " " + res.Evidence.Message
+	return slices.ContainsFunc(transientMarkers, func(m string) bool { return strings.Contains(text, m) })
+}
+
 func sameSet(a, b []string) bool {
 	return slices.Equal(sorted(a), sorted(b))
 }

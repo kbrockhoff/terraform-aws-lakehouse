@@ -587,7 +587,7 @@ mappings are unchanged.
     `DESCRIBE` both granted and grantable.
   - If T005 requires catalog-level `DESCRIBE`, add a named `catalog_resource` grant on each zone
     catalog with `DESCRIBE` grantable, and comment it as a documented named-resource exception.
-  - `aws_lakeformation_permissions.abac_reconciler_tag`: `DESCRIBE` on the tenant tag key and the
+  - ~~`aws_lakeformation_permissions.abac_reconciler_tag`~~ (removed after T055; see awslkhs-33w4.3): `DESCRIBE` on the tenant tag key and the
     zone, sensitivity, domain, and regulation keys, so it can read resource LF-tags.
 
   Make `module.abac_reconciler`'s `aws_lambda_invocation` run after these grants: pass a
@@ -841,7 +841,7 @@ deployer permissions.
 re-derivation latency, and audit completeness. Fixture applies run only through `make verify-*`,
 with the user's go-ahead.
 
-- [ ] T047 Create `verify/fixture/abac.tf`:
+- [x] T047 Create `verify/fixture/abac.tf`:
   - Role `<prefix>-idp-sim`: the trusted tag source. The runner may assume it. It may
     `sts:AssumeRole` and `sts:TagSession` into the eligible roles with `Department` and
     `Clearance` tags.
@@ -863,7 +863,7 @@ with the user's go-ahead.
     alpha.
   - Variables in `verify/fixture/variables.tf` to toggle the second-stage relabel used by
     re-derivation cases.
-- [ ] T048 Edit `verify/fixture/labels.tf` and the seed (`verify/internal/seed/`) to add tenant
+- [x] T048 Edit `verify/fixture/labels.tf` and the seed (`verify/internal/seed/`) to add tenant
   alpha tables in the curated zone:
   - `fin_orders` (domain finance);
   - `ops_metrics` (domain operations);
@@ -872,10 +872,10 @@ with the user's go-ahead.
     under an undesignated regulation.
 
   Tenant beta gets `fin_orders` (domain finance), for isolation.
-- [ ] T049 Edit `verify/fixture/outputs.tf` and `verify/internal/manifest/manifest.go` to export
+- [x] T049 Edit `verify/fixture/outputs.tf` and `verify/internal/manifest/manifest.go` to export
   the new roles, attribute role ARNs, the reconciler function name, and the mapping, so the runner
   can resolve personas `abac_ar_*` and `abac_ng_*`.
-- [ ] T050 Edit `verify/internal/identity/identity.go` (and `identity_test.go`) to add:
+- [x] T050 Edit `verify/internal/identity/identity.go` (and `identity_test.go`) to add:
   - `AssumeWithTags(ctx, viaRoleARN, targetRoleARN, tags map[string]string)`: the runner assumes
     `idp-sim`, which then assumes the target with session tags. This simulates federation;
   - `SelfTag(ctx, roleARN, tags)`: a tagged session tries `sts:AssumeRole` on its own role, or on
@@ -883,7 +883,7 @@ with the user's go-ahead.
   - `ChainToAttributeRole(ctx, eligibleCfg, attributeRoleARN, extraTags)`.
 
   Each session name follows the `lfverify-<run>-<persona>` pattern for CloudTrail attribution.
-- [ ] T051 Edit `verify/internal/ops/` and `verify/internal/runner/dispatch.go` to add these ops:
+- [x] T051 Edit `verify/internal/ops/` and `verify/internal/runner/dispatch.go` to add these ops:
   - `assume_attribute_role` (expect allowed or denied);
   - `set_tag_and_select` (session with given tags → select);
   - `invoke_reconciler_wait` (relabel or create a table, then poll access every 15 s up to the
@@ -891,7 +891,7 @@ with the user's go-ahead.
   - `audit_lookup` (CloudTrail `LookupEvents` for the case's access key ID and session ARN;
     requires `GetDataAccess` or `StartQueryExecution` records with session tags present on the
     `AssumeRole*` event).
-- [ ] T052 Edit `verify/matrix/full.yaml` to add personas `abac_ar` and `abac_ng`, with these cases
+- [x] T052 Edit `verify/matrix/full.yaml` to add personas `abac_ar` and `abac_ng`, with these cases
   for **each** (FR-017):
   1. `Department=Finance` reads `alpha/fin_orders` only: `ops_metrics` and `mkt_leads` are denied,
      and so is the count of other tables;
@@ -925,13 +925,13 @@ with the user's go-ahead.
     the same table (NFR Performance).
 
   Each case carries `rule:` text citing the FR.
-- [ ] T072 Edit `verify/fixture/abac.tf` and `verify/matrix/full.yaml` to give the `abac_ng` mapping
+- [x] T072 Edit `verify/fixture/abac.tf` and `verify/matrix/full.yaml` to give the `abac_ng` mapping
   a required tag (`Employment = ["Employee"]`) and add cases (FR-017, D15):
   - a session without `Employment`, or with `Employment=Contractor`, reads nothing through the
     mapping;
   - a self-set `EmployeeId` or `Department` on the eligible role, directly or chained, is denied
     when the role follows `abac_trust_statements`. A grant here fails the run (FR-013 release gate).
-- [ ] T079 Edit `verify/fixture/abac.tf`, the seed, and `verify/matrix/full.yaml` (FR-017, FR-007,
+- [x] T079 Edit `verify/fixture/abac.tf`, the seed, and `verify/matrix/full.yaml` (FR-017, FR-007,
   FR-020): tag the `abac_ng` eligible role with `lakehouse:abac-eligible:<tenant> = true`; give one
   native mapping a row filter `employee_id = ${context.iam.EmployeeId}` over a seeded table with an
   `employee_id` column and a second table without it; add a describe-only mapping, which must use
@@ -942,12 +942,36 @@ with the user's go-ahead.
   - `EmployeeId=e1` reads only `e1` rows; no `EmployeeId` reads no rows; the table without the
     column returns no rows;
   - the describe-only (attribute role) mapping lists the table and every `SELECT` is denied.
-- [ ] T053 Edit `verify/internal/matrix/matrix.go`, `matrix_test.go`, and `testdata/full_valid.yaml`
+- [x] T053 Edit `verify/internal/matrix/matrix.go`, `matrix_test.go`, and `testdata/full_valid.yaml`
   so the new ops and personas validate. Update `verify/matrix/embed_test.go` counts. Run
   `make test-verify`.
-- [ ] T054 Add the `verify-abac-teardown-check` step to the `verify-down` flow in `Makefile`. It
+- [x] T054 Add the `verify-abac-teardown-check` step to the `verify-down` flow in `Makefile`. It
   runs after the fixture removes the native mapping, and checks with `lakeformation list-permissions`
   that no conditioned grant remains for the eligible principals (Operational Validation 6, FR-018).
+  *Phase 7 implementation notes (2026-12-31)*:
+  - **Module, not copies (T047)**: alpha's mappings go through `module "lakehouse"` at stage 2, so
+    the sandbox exercises the shipped attribute roles, reconciler, and trust guidance directly. The
+    fixture-copy outputs and `TestAbacFixtureParity` (awslkhs-c23q.1) are unnecessary: there is no
+    copy to drift. The eligible roles exist from stage 1, because an attribute role's trust names
+    them and IAM rejects a principal that does not exist yet. Their trust is the module's
+    `abac_trust_statements` appended to an allow that also lets the role itself and `abac_other`
+    tag sessions, so the guidance is what the denial cases test.
+  - **Module change found by the fixture**: the eligible-role `check` block (T035) cycles with any
+    caller's `depends_on = [module.lakehouse]`, which the fixture uses throughout. New
+    `abac_config.eligible_trust_check` (default true) turns it off; the fixture sets false.
+  - **Mappings**: `dept_ar` and `dept_ng` (T072 required tag on `dept_ng`); T079's row filter is
+    `emp_rows` and the describe-only mapping is `dept_describe`, both in `alpha/raw` so they never
+    overlap `dept_ng` (rule 14). The eligibility case uses the tag source persona `abac_idp`.
+  - **Ops (T051)**: `set_tag_and_select` became the case field `session_tags`, so any op runs in
+    a tagged session; `assume_attribute_role` also covers the self-tag and chained-tag attempts
+    (`SelfTag`). Added `abac_equivalence` and `abac_latency` for the equivalence and latency cases,
+    and `within_seconds` for native positive cases (reconciler SLO). Each case is a new session.
+    The report's `Observed` gains `latency` (durations only, never values; FR-030 guard updated).
+  - **T053**: `embed_test.go` has no counts; `TestFullMatrixAbacCoverage` guards the FR-017 cases
+    for both methods instead.
+  - **T054**: `lfverify abac-teardown-check` lists conditioned grants to `<account>:IAMPrincipals`
+    on the run's catalogs; `verify-down` records a failure and still finishes the teardown.
+
 - [ ] T055 With the user's go-ahead, run `make verify-new-run`, `make verify-up`,
   `make verify-seed`, `make verify-full`, and the teardown in sandbox `492637581429`. Record the
   run ID, pass/fail per new case, the re-derivation latencies, and the planning-time delta in
