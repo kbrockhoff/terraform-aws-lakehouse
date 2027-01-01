@@ -24,12 +24,12 @@ check "abac_eligible_trust" {
       ]
       if try(s.Effect, "") == "Allow" && length(setintersection(toset(flatten([try(s.Action, [])])), toset(["sts:TagSession", "sts:*", "*"]))) > 0
     ])) == 0
-    error_message = "Tenant ${var.tenant}, mappings ${join(", ", var.mappings)}: the trust policy of ${var.role_arn} allows sts:TagSession to principals outside trusted_tag_sources, who could set the mapped session tags. Apply the abac_trust_statements output to the role."
+    error_message = "Tenant ${var.tenant}, mappings ${join(", ", var.mappings)}: the trust policy of ${var.role_arn} allows sts:TagSession to principals outside trusted_tag_sources, who could set the mapped session tags. Apply the abac_trust_statements output to the role. An SCP denying sts:TagSession with lakehouse:* keys is also required (README, Trusted Session Tag Prerequisites)."
   }
 
   # native_grant conditions start with the eligibility tag (FR-007)
   assert {
     condition     = var.eligibility_tag == null || try(data.aws_iam_role.eligible.tags[var.eligibility_tag.key], "") == try(var.eligibility_tag.value, "")
-    error_message = "Tenant ${var.tenant}, mappings ${join(", ", var.mappings)}: role ${var.role_arn} lacks the IAM tag ${try(var.eligibility_tag.key, "")} = ${try(var.eligibility_tag.value, "")}, so the native grants never apply to its sessions. Its owner must tag the role (abac_eligibility_tag output)."
+    error_message = "Tenant ${var.tenant}, mappings ${join(", ", var.mappings)}: role ${var.role_arn} lacks the IAM tag ${try(var.eligibility_tag.key, "")} = ${try(var.eligibility_tag.value, "")}, so the native grants never apply to its sessions. Its owner must tag the role (abac_eligibility_tag output). An SCP denying sts:TagSession with lakehouse:* keys is required, or any role could claim the tag on its own session (README, Trusted Session Tag Prerequisites)."
   }
 }

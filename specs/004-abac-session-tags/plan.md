@@ -1010,6 +1010,9 @@ covers the transitive case as an expected denial.
 
 ## Spec Deviations
 
+SD entries are spec deviations; `D<n>` elsewhere in this plan refers to the decisions in
+`authztools-integration.md`. D1 below is the original spec deviation and keeps its ID.
+
 - **D1** (FR-012 tag provenance, pending S7)
   - FR-012 requires that, for identities the platform creates, mapped keys are set only by the
     tenant's declared trusted sources.
@@ -1027,6 +1030,20 @@ covers the transitive case as an expected denial.
     match, with a dated note.
   - `trusted_tag_sources` is per mapping (finer than the spec's "the tenant declares"). FR-012
     wording is updated in the same amendment.
+- **SD2** (FR-020 row filter on a table without the referenced column, 2027-01-01)
+  - FR-020 said such a table returns no rows. Lake Formation denies it outright (T055 runs
+    e834cf, 0fd91a, 68a551). Still fail closed; FR-020 and FR-017 were amended to "is denied", and
+    case `abac-ng-rows-no-column` expects `denied`.
+- **SD3** (Success Criteria, method switch, 2027-01-01)
+  - "Switching a mapping's method in one apply leaves no grants from the old method" is verified by
+    the plan-level `TestAbacMethodSwitch` only (attribute roles and the reconciler are mutually
+    exclusive per mapping), not by a sandbox apply that switches methods. The criterion stays
+    unchecked until a harness scenario switches `dept_ar` to `native_grant` and runs the teardown
+    check (bead awslkhs-xrgu.16).
+- **SD4** (Row filter grants, 2027-01-01)
+  - Neither hashicorp/aws nor awscc can grant `CREATE_RLS_POLICY`, so the tenant grants it to the
+    reconciler through the AWS CLI in `terraform_data.abac_reconciler_rls`. Tenants with a
+    `row_filter` need AWS CLI v2, bash, and data-lake-admin credentials where they are applied.
 
 ## Complexity Tracking
 

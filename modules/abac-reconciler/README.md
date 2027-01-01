@@ -33,6 +33,57 @@ non-admin grantor sees no table grants in `ListPermissions` (sandbox S6). Where 
 not own the account settings, the settings owner must add the role ARN (`role_arn` output) to
 `read_only_admin_principal_arns`.
 
+Every run is idempotent: it recomputes the wanted grants from the catalog and compares them with the
+marked grants that exist, so a repeated or overlapping trigger changes nothing. Reserved concurrency
+of 1 keeps two runs from racing; asynchronous events retry twice, then go to the dead-letter queue.
+
+## Fail-closed behavior
+
+- A missing or malformed `desired.json` stops the run before any Lake Formation call and emits
+  `ReconcileErrors`.
+- An error during a run emits `ReconcileErrors` and raises. Grants already revoked stay revoked;
+  grants not yet made are not made. The next trigger, at latest the schedule, finishes the work.
+- While the function is down, no new access is granted. Tables relabeled during the outage keep
+  their old grants until the function recovers and the next run revokes them; the staleness alarm
+  reports an outage longer than 30 minutes.
+
+## Destroy-time revoke
+
+Destroying the tenant, or removing its last `native_grant` mapping, runs the function with
+`tf.action = "delete"`, which revokes every grant and RLS policy carrying the tenant's marker before
+Terraform removes the function and its grantable scope. If that invocation fails, the destroy stops
+with the function still in place. To recover:
+
+1. Read the error in `/aws/lambda/<name>` (`<name>` is `<prefix>-<tenant>-abac-reconciler`).
+2. Fix the cause, usually a missing Lake Formation permission or read-only-admin entry for the role.
+3. Revoke by hand, then rerun the destroy:
+
+   ```bash
+   aws lambda invoke --function-name <name> --cli-binary-format raw-in-base64-out \
+     --payload '{"action":"revoke_all"}' /dev/stdout
+   ```
+
+4. If the function is already gone, list the leftover grants to `<account>:IAMPrincipals` on the
+   tenant's databases and tables whose condition ends with
+   `"lakehouse-abac:<tenant>" == "lakehouse-abac:<tenant>"`, and revoke them with
+   `aws lakeformation revoke-permissions`, passing the same condition. Delete the tenant's RLS
+   policies (`<prefix>-<tenant>-abac-<mapping>`) after detaching them.
+
+## Alarms and dead-letter runbook
+
+| Alarm | Meaning | Action |
+|---|---|---|
+| `<name>-errors` | The function raised | Read the log group; fix the cause; the schedule retries |
+| `<name>-dlq` | An event failed three times | Read the log for the failed event's request ID, fix the cause, run one reconcile (below), then purge the queue: every run recomputes the whole tenant, so replaying individual events is unnecessary |
+| `<name>-stale` | No successful run in 30 minutes | Check the schedule rule `<name>-schedule` is enabled and the function is not throttled; run one reconcile |
+
+Run one reconcile by hand:
+
+```bash
+aws lambda invoke --function-name <name> --cli-binary-format raw-in-base64-out \
+  --payload '{}' /dev/stdout
+```
+
 Alarms: function errors, messages in the dead-letter queue, and no `ReconcileSuccess` metric in
 30 minutes.
 

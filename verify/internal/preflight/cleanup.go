@@ -31,8 +31,15 @@ type Sweeper struct {
 	IAM      *iam.Client
 	Glue     *glue.Client
 	KMS      *kms.Client
-	Prefix   string // lfv-<run-id>
-	Log      func(format string, a ...any)
+	// The ABAC reconciler's resources (spec 004); nil skips them
+	Lambda LambdaAPI
+	Logs   LogsAPI
+	SQS    SQSAPI
+	Events EventsAPI
+	Alarms AlarmsAPI
+	RLS    RLSAPI
+	Prefix string // lfv-<run-id>
+	Log    func(format string, a ...any)
 }
 
 func (s *Sweeper) logf(format string, a ...any) {
@@ -69,9 +76,11 @@ func (s *Sweeper) checkPrefix() error {
 	return nil
 }
 
-// Sweep deletes, in dependency order: data cells filters, grants to persona roles, LF-tags,
-// table buckets (with their tables and namespaces), workgroups, results buckets, and persona
-// roles. It returns every error rather than stopping at the first.
+// Sweep deletes, in dependency order: the ABAC reconciler's functions, rules, queues, alarms, and
+// log groups; its RLS policies; data cells filters; grants to run roles and conditioned
+// IAMPrincipals grants on the run's catalogs; LF-tags; table buckets (with their tables and
+// namespaces); workgroups; results buckets; and run roles. It returns every error rather than
+// stopping at the first.
 func (s *Sweeper) Sweep(ctx context.Context) error {
 	if err := s.checkPrefix(); err != nil {
 		return err
@@ -81,6 +90,8 @@ func (s *Sweeper) Sweep(ctx context.Context) error {
 		name string
 		fn   func(context.Context) error
 	}{
+		{"ABAC reconcilers", s.reconcilers},
+		{"RLS policies", s.rlsPolicies},
 		{"data cells filters", s.filters},
 		{"persona grants", s.grants},
 		{"LF-tags", s.tags},
@@ -122,8 +133,9 @@ func (s *Sweeper) filters(ctx context.Context) error {
 	return nil
 }
 
-// grants revokes every grant to a run role. A failed revoke does not stop the step, so one bad
-// grant cannot leave the rest in place (observed in T052).
+// grants revokes every grant to a run role, and every grant to <account>:IAMPrincipals on a run
+// catalog, which is how the native_grant reconciler grants (spec 004). A failed revoke does not
+// stop the step, so one bad grant cannot leave the rest in place (observed in T052).
 func (s *Sweeper) grants(ctx context.Context) error {
 	var errs []error
 	p := lakeformation.NewListPermissionsPaginator(s.LF, &lakeformation.ListPermissionsInput{})
@@ -134,19 +146,33 @@ func (s *Sweeper) grants(ctx context.Context) error {
 		}
 		for _, g := range page.PrincipalResourcePermissions {
 			id := aws.ToString(g.Principal.DataLakePrincipalIdentifier)
-			if !strings.Contains(id, ":role/"+s.Prefix+"-") {
+			if !s.runGrant(g) {
 				continue
 			}
 			s.logf("revoke %v from %s", g.Permissions, id)
 			if _, err := s.LF.RevokePermissions(ctx, &lakeformation.RevokePermissionsInput{
 				Principal: g.Principal, Resource: revocable(g.Resource), Permissions: g.Permissions,
-				PermissionsWithGrantOption: g.PermissionsWithGrantOption,
+				PermissionsWithGrantOption: g.PermissionsWithGrantOption, Condition: g.Condition,
 			}); err != nil && !notFound(err) {
 				errs = append(errs, fmt.Errorf("revoke %v from %s: %w", g.Permissions, id, err))
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// runGrant reports whether a listed grant belongs to the run: it goes to a run role, or to
+// <account>:IAMPrincipals on one of the run's catalogs (<account>:s3tablescatalog/lfv-<run>-<zone>).
+func (s *Sweeper) runGrant(g lftypes.PrincipalResourcePermissions) bool {
+	if g.Principal == nil {
+		return false
+	}
+	id := aws.ToString(g.Principal.DataLakePrincipalIdentifier)
+	if strings.Contains(id, ":role/"+s.Prefix+"-") {
+		return true
+	}
+	catalog, _ := grantResource(g.Resource)
+	return strings.HasSuffix(id, ":IAMPrincipals") && strings.Contains(catalog, "/"+s.Prefix+"-")
 }
 
 // revocable adapts a listed resource for RevokePermissions, which rejects all-tables grants in

@@ -988,7 +988,7 @@ audit, and teardown.
 
 ## Phase N: Polish and Cross-Cutting Concerns
 
-- [ ] T056 [P] Edit `README.md` to add an **Attribute Mappings** section:
+- [x] T056 [P] Edit `README.md` to add an **Attribute Mappings** section:
   - the domain-membership example from the spec Notes;
   - the method comparison (attribute role vs native grant: assumption step, compute, coverage
     latency);
@@ -997,7 +997,7 @@ audit, and teardown.
   - the role-count and trust-size limits (IAM role quota; 4,096-character trust policy; split
     mappings);
   - why `authorized_session_tag_values` stays empty (FR-014, R7).
-- [ ] T057 [P] Edit `README.md` to add **Trusted Session Tag Prerequisites** (FR-013):
+- [x] T057 [P] Edit `README.md` to add **Trusted Session Tag Prerequisites** (FR-013):
   - the identity provider emits the mapped keys;
   - eligible role trust per `abac_trust_statements`;
   - the recommended SCP denying `sts:TagSession` with mapped keys outside the identity provider
@@ -1007,7 +1007,7 @@ audit, and teardown.
   Also extend **Audit Trail Prerequisites** with the STS events and a CloudTrail Lake / Athena
   correlation query from `AssumeRoleWithSAML.principalTags` to `GetDataAccess` by `accessKeyId`
   (FR-015).
-- [ ] T073 [P] Edit `README.md` to add **Generated Mappings** (FR-001, D2): the
+- [x] T073 [P] Edit `README.md` to add **Generated Mappings** (FR-001, D2): the
   `abac_attribute_mappings` shape, the `fileset` locals block for several tenant files (Terraform
   neither auto-loads `tenants/*.auto.tfvars.json` nor merges a variable across files), `-var-file`
   for a standalone tenant, verifying attestations before plan, and never editing the files by hand.
@@ -1016,23 +1016,23 @@ audit, and teardown.
   (deny `sts:TagSession` with `lakehouse:*`; limit `iam:TagRole`/`iam:UntagRole` on that key);
   `row_filter` with dynamic attributes, its fail-closed behaviour and union rule; and
   `access = "describe"`.
-- [ ] T058 [P] Create `modules/abac-reconciler/README.md`: purpose, triggers, idempotency, the
+- [x] T058 [P] Create `modules/abac-reconciler/README.md`: purpose, triggers, idempotency, the
   fail-closed behavior, the destroy-time revoke and how to recover from a failed one, and the DLQ
   and alarm runbook. Add terraform-docs markers.
-- [ ] T059 [P] Edit `verify/README.md` and `verify/docs/user-guide.md` to describe the ABAC
+- [x] T059 [P] Edit `verify/README.md` and `verify/docs/user-guide.md` to describe the ABAC
   personas, the `idp-sim` tag source, and the new ops.
-- [ ] T060 [P] Edit `.github/workflows/terraform-ci.yml` to run `make test-abac-reconciler`, with a
+- [x] T060 [P] Edit `.github/workflows/terraform-ci.yml` to run `make test-abac-reconciler`, with a
   Python 3.13 setup step and bandit installed. `make test-abac` is already covered by `make test`.
-- [ ] T061 [P] Edit `AGENTS.md` to add the `modules/abac-reconciler`, `modules/abac-trust-policy`, and `modules/abac-eligible-check`
+- [x] T061 [P] Edit `AGENTS.md` to add the `modules/abac-reconciler`, `modules/abac-trust-policy`, and `modules/abac-eligible-check`
   submodules and the Python reconciler conventions (stdlib + boto3, offline unit tests).
-- [ ] T062 Run `make pre-commit` (format, check, lint, docs) and fix every finding. This
+- [x] T062 Run `make pre-commit` (format, check, lint, docs) and fix every finding. This
   regenerates the terraform-docs sections in the root and submodule READMEs.
-- [ ] T063 Run `make security-scan`. Fix HIGH and CRITICAL findings, or add inline suppressions
+- [x] T063 Run `make security-scan`. Fix HIGH and CRITICAL findings, or add inline suppressions
   with a justification (Lake Formation `*` resources, Lambda outside a VPC, no X-Ray). Record the
   suppressions in the PR description.
-- [ ] T064 Run `make validate`, the full gate. All targets must pass; a skipped tool does not count
+- [x] T064 Run `make validate`, the full gate. All targets must pass; a skipped tool does not count
   as passing.
-- [ ] T065 Mark the Success Criteria checkboxes in `spec.md` that the evidence from T043–T055
+- [x] T065 Mark the Success Criteria checkboxes in `spec.md` that the evidence from T043–T055
   supports. Note any spec deviation in a new **Spec Deviations** section of `plan.md`, with a date.
 
 ---

@@ -87,7 +87,8 @@ It covers these personas:
 - Go 1.26, Terraform >= 1.11, the AWS CLI, and `openssl`.
 - An AWS session (`AWS_PROFILE=…`) for the runner:
   - **Full mode**: the runner becomes the fixture owner and a data-lake admin, and needs to
-    create IAM roles, S3 Tables, Glue, Lake Formation, Athena, S3, and KMS resources.
+    create IAM roles, S3 Tables, Glue, Lake Formation, Athena, S3, and KMS resources, and, for
+    the ABAC reconciler, Lambda, CloudWatch Logs and alarms, SQS, and EventBridge resources.
   - **Probe mode**: the runner needs `ReadOnlyAccess`, `sts:AssumeRole` on the persona roles,
     `iam:SimulatePrincipalPolicy` on itself, and `lakeformation:GetDataAccess`. Lake Formation
     requires `GetDataAccess` to list permissions on federated S3 Tables databases;
@@ -293,17 +294,21 @@ authorization, such as `INTERNAL_ERROR_QUERY_ENGINE`, so an engine fault never c
 
 `make verify-cleanup RUN_ID=<id>` works even without Terraform state. It deletes, in order:
 
-1. data cells filters;
-2. grants to `lfv-<id>-*` roles;
-3. `lfv-<id>-*` LF-tags;
-4. table buckets, with their tables and namespaces;
-5. workgroups;
-6. results buckets;
-7. the account integration (the `bucket/*` registration and the `s3tablescatalog` federated
+1. the ABAC reconcilers' resources (spec 004): `lfv-<id>-*` EventBridge rules (targets first),
+   Lambda functions, SQS queues, and CloudWatch alarms, and `/aws/lambda/lfv-<id>-*` log groups;
+2. `lfv-<id>-*` RLS policies, detached from every attachment first;
+3. data cells filters;
+4. grants to `lfv-<id>-*` roles, and grants to `<account>:IAMPrincipals` on the run's catalogs
+   (the reconciler's conditioned grants);
+5. `lfv-<id>-*` LF-tags;
+6. table buckets, with their tables and namespaces;
+7. workgroups;
+8. results buckets;
+9. the account integration (the `bucket/*` registration and the `s3tablescatalog` federated
    catalog), but only when the registration's role carries the run prefix, so another
    deployment's integration is never touched;
-8. persona roles;
-9. KMS keys tagged `LfverifyRun=<id>`, scheduled for deletion with the 7-day minimum window.
+10. persona roles, including the reconciler execution roles;
+11. KMS keys tagged `LfverifyRun=<id>`, scheduled for deletion with the 7-day minimum window.
 
 It then restores the data-lake settings from `settings.before.json`.
 

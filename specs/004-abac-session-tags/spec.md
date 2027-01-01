@@ -286,7 +286,8 @@ Gaps:
   - under the native method, a principal with the mapped tag but without the reserved eligibility
     tag, or with that key set as a session tag, gains nothing;
   - with a row filter, a session reads only the rows its tag values select, a session without a
-    referenced tag reads no rows, and a table without the filtered columns returns no rows;
+    referenced tag reads no rows, and a table without the filtered columns is denied (amended
+    2027-01-01, see FR-020);
   - a describe-only mapping exposes the matching data's metadata and denies every read.
 
   Every case MUST run for both evaluation methods, plus one case proving that both methods give
@@ -401,53 +402,53 @@ adds no new framework.
 
 ### Code Validation
 
-- [ ] A tenant with no mappings produces a plan identical to the current release.
-- [ ] Every invalid mapping case in FR-004 fails at plan time with a message that names the tenant,
+- [x] A tenant with no mappings produces a plan identical to the current release.
+- [x] Every invalid mapping case in FR-004 fails at plan time with a message that names the tenant,
       mapping, and offending value.
-- [ ] All module validation gates (format, validate, lint, static security analysis, unit tests) pass
+- [x] All module validation gates (format, validate, lint, static security analysis, unit tests) pass
       through the `make` targets.
-- [ ] A mapping is accepted identically through the platform's tenant list and a standalone tenant
+- [x] A mapping is accepted identically through the platform's tenant list and a standalone tenant
       deployment.
-- [ ] Mappings from the generated input plan identically to the same mappings written by hand, in
+- [x] Mappings from the generated input plan identically to the same mappings written by hand, in
       both entry points; a mapping name defined in both fails at plan time.
 
 ### Security Validation
 
-- [ ] No HIGH or CRITICAL static analysis findings without documented suppression.
-- [ ] A self-set or role-chained mapped or required tag grants no access (harness case), including
+- [x] No HIGH or CRITICAL static analysis findings without documented suppression.
+- [x] A self-set or role-chained mapped or required tag grants no access (harness case), including
       on an operator-owned eligible role that follows the recommended trust fragment.
-- [ ] A session lacking a required session tag gains nothing from the mapping (harness case).
-- [ ] Under the native method, a principal with a mapped tag but without the reserved eligibility
+- [x] A session lacking a required session tag gains nothing from the mapping (harness case).
+- [x] Under the native method, a principal with a mapped tag but without the reserved eligibility
       tag gains nothing (harness case).
-- [ ] Row-filtered sessions read only the rows their tags select; sessions without the referenced
+- [x] Row-filtered sessions read only the rows their tags select; sessions without the referenced
       tag read none (harness case).
-- [ ] A session with a mapped tag cannot read any other tenant's data (harness case).
-- [ ] A session of a principal not named in a mapping gains no access from carrying its tag
+- [x] A session with a mapped tag cannot read any other tenant's data (harness case).
+- [x] A session of a principal not named in a mapping gains no access from carrying its tag
       (harness case).
-- [ ] Attribute-derived sessions are denied every write, alter, label, and grant operation (harness
+- [x] Attribute-derived sessions are denied every write, alter, label, and grant operation (harness
       case).
-- [ ] Columns above the mapping's sensitivity limit and columns under undesignated regulations are
+- [x] Columns above the mapping's sensitivity limit and columns under undesignated regulations are
       hidden from attribute-derived sessions (harness case).
 
 ### Performance Validation
 
-- [ ] Query planning time for an attribute-derived session is within 2 seconds of a static persona
+- [x] Query planning time for an attribute-derived session is within 2 seconds of a static persona
       reading the same table, measured in the sandbox.
-- [ ] For a native-attribute-grant mapping: a newly created and labeled table is reachable through its mapping
+- [x] For a native-attribute-grant mapping: a newly created and labeled table is reachable through its mapping
       within 5 minutes, and a table relabeled out of scope is unreachable within 5 minutes.
 
 ### Operational Validation
 
-- [ ] Changing a test identity's tag value at the identity source switches its access at the next
+- [x] Changing a test identity's tag value at the identity source switches its access at the next
       session without a platform apply (harness case).
 - [ ] Both evaluation methods give identical visible tables and columns for the same session and
       labels, and switching a mapping's method in one apply leaves no grants from the old method.
-- [ ] With no native-attribute-grant mapping, no re-derivation component exists.
-- [ ] The effective-mappings output lists every mapping with its eligible identities and translated
+- [x] With no native-attribute-grant mapping, no re-derivation component exists.
+- [x] The effective-mappings output lists every mapping with its eligible identities and translated
       values.
-- [ ] Audit records for attribute-derived reads include the session identity and tag values.
-- [ ] Removing a mapping in one apply leaves no derived grant or access identity behind.
-- [ ] README documents mapping configuration, the trusted-tag-source prerequisites (FR-013), and
+- [x] Audit records for attribute-derived reads include the session identity and tag values.
+- [x] Removing a mapping in one apply leaves no derived grant or access identity behind.
+- [x] README documents mapping configuration, the trusted-tag-source prerequisites (FR-013), and
       the session-tag example for domain membership.
 
 ## Assumptions *(include if making assumptions)*

@@ -26,13 +26,18 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/athena"
 	"github.com/aws/aws-sdk-go-v2/service/cloudtrail"
 	cttypes "github.com/aws/aws-sdk-go-v2/service/cloudtrail/types"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatch"
+	"github.com/aws/aws-sdk-go-v2/service/cloudwatchlogs"
+	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
 	"github.com/aws/aws-sdk-go-v2/service/glue"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/aws-sdk-go-v2/service/lakeformation"
 	lftypes "github.com/aws/aws-sdk-go-v2/service/lakeformation/types"
+	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3tables"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/kbrockhoff/terraform-aws-lakehouse/verify/internal/identity"
@@ -855,6 +860,8 @@ func cmdCleanup(ctx context.Context, f *flags) error {
 	sw := &preflight.Sweeper{
 		LF: lakeformation.NewFromConfig(e.cfg), S3Tables: s3tables.NewFromConfig(e.cfg), Athena: athena.NewFromConfig(e.cfg),
 		S3: s3.NewFromConfig(e.cfg), IAM: iam.NewFromConfig(e.cfg), Glue: glue.NewFromConfig(e.cfg), KMS: kms.NewFromConfig(e.cfg),
+		Lambda: lambda.NewFromConfig(e.cfg), Logs: cloudwatchlogs.NewFromConfig(e.cfg), SQS: sqs.NewFromConfig(e.cfg),
+		Events: eventbridge.NewFromConfig(e.cfg), Alarms: cloudwatch.NewFromConfig(e.cfg), RLS: lakeformation.NewFromConfig(e.cfg),
 		Prefix: "lfv-" + f.runID, Log: logf,
 	}
 	if f.tablesOnly {

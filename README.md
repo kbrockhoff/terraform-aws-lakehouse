@@ -17,6 +17,8 @@ The design and its verified deviations are in [`specs/001-governed-lakehouse/pla
 - **Open Table Catalog**: Apache Iceberg tables in the federated `s3tablescatalog`, queryable from Athena and other engines
 - **Governed Access**: LF-tag access by tenant, zone, sensitivity, regulation, and domain on databases, tables, and
   columns, with delegated tenant stewards and row filters
+- **Attribute-Based Access**: identity session tags, such as `Department`, select label values through attribute
+  mappings, with per-user row filters and mappings generated from verified policies
 - **Query Isolation**: an Athena workgroup per tenant with encrypted, isolated results, scan limits, and alarms, plus an opt-in DML workgroup for writers
 - **Environment-Aware**: security, durability, monitoring, and cost defaults derived from `environment_type`
 - **Encryption by Default**: a customer-managed KMS key created by default, or bring your own
@@ -243,6 +245,218 @@ def label(catalog, db, table, columns, prefix, regulations):
 ```
 
 Lake Formation does not enforce the roll-up, and the module does not detect drift.
+
+## Attribute Mappings
+
+Attribute mappings let a tenant drive access from identity session tags instead of one persona per
+label value (spec 004). An identity provider asserts a tag at sign-in, such as `Department=Finance`;
+a mapping translates its values into platform label values, and the session reads the tenant's data
+carrying those labels. Each tenant declares mappings in `tenants[*].attribute_mappings`, or receives
+generated ones through `abac_attribute_mappings` (see [Generated Mappings](#generated-mappings)).
+
+```hcl
+tenants = {
+  finance = {
+    # ...
+    attribute_mappings = {
+      department = {
+        session_tag_key = "Department"
+        label           = "domain"
+        values = {
+          Finance = ["finance"]
+          FinOps  = ["finance", "operations"]
+        }
+        zones               = ["consumption"]
+        eligible_principals = ["arn:aws:iam::111122223333:role/finance-analyst"]
+        sensitivity_values  = ["public", "internal"]
+        trusted_tag_sources = ["arn:aws:iam::111122223333:saml-provider/corporate-idp"]
+        # Optional: every listed tag must be present with a listed value
+        require_session_tags = { Employment = ["Employee"] }
+      }
+    }
+  }
+}
+```
+
+A `finance-analyst` session tagged `Department=Finance` then reads the tenant's consumption tables
+labeled `domain = finance`, up to `internal` sensitivity; `FinOps` adds `operations`. No per-domain
+role exists. `label` can be `domain`, `sensitivity`, or `regulation`; the zone and tenant labels can
+never be driven by tags, so tenant isolation never depends on a session tag.
+
+### Methods
+
+| | `native_grant` (default) | `attribute_role` |
+|---|---|---|
+| How | A reconciler Lambda grants `SELECT` on the tenant's named tables and columns whose labels match, to `<account>:IAMPrincipals`, with a condition on the session's principal tags | One IAM role per translated label value, holding that value's normal LF-tag grants; eligible sessions assume it |
+| Assumption step | None: the identity keeps its own role | The session assumes the attribute role; a source identity set at federation carries through for audit |
+| Compute | A Lambda per tenant, triggered by catalog and LF-tag changes and a schedule | None |
+| New or relabeled tables | Re-derived within 5 minutes (observed 19 s) | Covered at once by the LF-tag grants |
+| Row filters, describe-only | Row filters only | Describe-only only |
+
+Changing `method` is a configuration change: the same apply removes the old method's grants and
+roles. The sandbox verified that both methods show the same tables and columns for the same session
+(`abac-equivalence-*` cases).
+
+### Fail-closed rules
+
+- A missing, unmapped, or malformed tag value grants nothing; tag values match exactly (case-sensitive).
+- A session missing a `require_session_tags` key, or carrying an unlisted value, gains nothing from the mapping.
+- Mappings only grant read access (`SELECT`, or `DESCRIBE` with `access = "describe"`): never write, alter,
+  label, or grant.
+- Columns above `sensitivity_values` or with regulations the mapping does not list stay hidden, as for a static reader.
+- If the reconciler fails, no new access is granted; access removal completes when it recovers. Its errors
+  and dead-letter queue raise alarms (`modules/abac-reconciler`).
+
+### Eligibility
+
+Only `eligible_principals` (IAM role or user ARNs, no wildcards) gain anything from a mapping:
+
+- **`native_grant`**: every condition also requires the reserved principal tag
+  `lakehouse:abac-eligible:<tenant> = true`. Lake Formation conditions cannot name the caller's ARN, so
+  operators tag each eligible role with it (the `abac_eligibility_tags` output gives the key). The
+  `abac_eligible_check` warns at plan when an eligible role lacks the tag or the trust statements.
+- **`attribute_role`**: the attribute role's trust names the eligible principals and requires the mapped
+  tag value.
+
+### Row filters
+
+A read `native_grant` mapping may add a per-user row filter:
+
+```hcl
+row_filter = {
+  expression = "employee_id = ${context.iam.EmployeeId}"
+  columns    = { employee_id = "string" }
+}
+```
+
+In HCL, write `$${context.iam.EmployeeId}` so Terraform leaves the placeholder for Lake Formation.
+Write it unquoted: a quoted placeholder is compared as literal text, and the plan rejects it. The
+filter applies to every table the mapping reaches in its zones:
+
+- a session without the referenced tag reads no rows;
+- a table without the filter's column is denied outright;
+- Lake Formation unions row filters per principal, so the plan fails when an eligible principal is also a
+  static or row-filtered reader, or is eligible in another mapping with a different filter in overlapping zones.
+
+Row filters need the AWS CLI where the tenant is applied; see
+[S3 Tables Catalog](#s3-tables-catalog) for the requirement.
+
+### Describe-only mappings
+
+`access = "describe"` with `method = "attribute_role"` exposes the matching databases' and tables'
+metadata and denies every read. `native_grant` cannot offer it: Lake Formation rejects a conditioned
+`DESCRIBE` on a named table.
+
+### Limits
+
+- At most 20 mappings per tenant.
+- `attribute_role` creates one IAM role per translated label value. `abac_config.role_budget` (default 1,000,
+  the default IAM role quota) caps the total across tenants; raise the quota before raising the budget.
+- An attribute-role trust policy must fit `abac_config.trust_policy_max_chars` (default 2,048, the default IAM
+  quota; at most 4,096 with a quota increase). Split a mapping whose trust is too long.
+- Attribute-role sessions last at most 1 hour in UAT, Production, and MissionCritical, and 12 hours
+  elsewhere (`abac_config.session_duration_seconds` overrides).
+
+`account_settings_config.data_lake.authorized_session_tag_values` stays empty: it only applies to
+third-party engine integrations such as Amazon EMR, and neither method needs it (FR-014).
+
+### Trusted Session Tag Prerequisites
+
+Tags drive access only if nobody but the identity provider can set them. Operators must have these
+in place before a mapping grants anything (FR-013):
+
+1. **The identity provider emits the mapped keys**, the `require_session_tags` keys, and any key a row filter
+   reads, as session tags at federation.
+2. **Each eligible role carries the trust statements** from the `abac_trust_statements` output (keyed by
+   tenant, then role ARN: a JSON array to append to the role's trust policy). They:
+   - allow `sts:TagSession` with those keys only from the mapping's `trusted_tag_sources`;
+   - deny them from anyone else, including the role itself through role chaining;
+   - deny marking them transitive;
+   - deny setting `lakehouse:abac-eligible:*` as a session tag.
+3. **An SCP denying `sts:TagSession` with `lakehouse:*` keys is required**, not optional. The sandbox showed
+   that any role whose trust allows unrestricted `sts:TagSession` can otherwise set
+   `lakehouse:abac-eligible:<tenant> = true` on its own session and pass the native conditions. Limit
+   `iam:TagRole` and `iam:UntagRole` on that key to the deployment pipeline too:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {
+         "Sid": "DenyLakehouseSessionTags",
+         "Effect": "Deny",
+         "Action": "sts:TagSession",
+         "Resource": "*",
+         "Condition": { "ForAnyValue:StringLike": { "aws:TagKeys": "lakehouse:*" } }
+       },
+       {
+         "Sid": "LimitEligibilityRoleTags",
+         "Effect": "Deny",
+         "Action": ["iam:TagRole", "iam:UntagRole"],
+         "Resource": "*",
+         "Condition": {
+           "ForAnyValue:StringLike": { "aws:TagKeys": "lakehouse:abac-eligible:*" },
+           "ArnNotLike": { "aws:PrincipalArn": "arn:aws:iam::*:role/<pipeline-role>" }
+         }
+       }
+     ]
+   }
+   ```
+
+4. **Recommended**: an SCP denying `sts:TagSession` with the mapped keys outside the identity provider's path,
+   as defense in depth for roles outside `eligible_principals`. The module does not deploy SCPs.
+5. **Mapped keys are never transitive.** A chained session does not inherit them, so a role cannot pass
+   its tags on to another.
+
+### Generated Mappings
+
+A policy compiler can write mappings from a verified policy, for example authorization-aidlc-tools
+(`translate lakehouse-abac`), which emits `tenants/<tenant>.abac.auto.tfvars.json`:
+
+```json
+{
+  "abac_attribute_mappings": {
+    "sales": {
+      "privacy_regulation": {
+        "session_tag_key": "PrivacyTraining",
+        "label": "regulation",
+        "values": { "GDPR": ["gdpr"] },
+        "zones": ["curated"],
+        "eligible_principals": ["arn:aws:iam::111122223333:role/sales-privacy-analyst"],
+        "sensitivity_values": ["public", "internal", "confidential"],
+        "trusted_tag_sources": ["arn:aws:iam::111122223333:saml-provider/corporate-idp"],
+        "require_session_tags": { "Employment": ["Employee"] }
+      }
+    }
+  }
+}
+```
+
+The shape is the same object as `tenants[*].attribute_mappings`, keyed by tenant, then mapping name.
+`method` defaults to `native_grant`. A mapping name must not appear both in the tenant's
+`attribute_mappings` and in the generated input.
+
+Terraform auto-loads `*.auto.tfvars.json` only from the root directory and does not merge one variable
+across files, so with several tenant files, load them in a `locals` block:
+
+```hcl
+locals {
+  abac_files = fileset("${path.root}/tenants", "*.abac.auto.tfvars.json")
+  abac_attribute_mappings = merge([
+    for f in local.abac_files : jsondecode(file("${path.root}/tenants/${f}")).abac_attribute_mappings
+  ]...)
+}
+
+module "lakehouse" {
+  # ...
+  abac_attribute_mappings = local.abac_attribute_mappings
+}
+```
+
+A standalone tenant pipeline passes its one file with `-var-file=tenants/<tenant>.abac.auto.tfvars.json`
+to `modules/tenant`. Verify the compiler's attestation for each file before `terraform plan`, and never
+edit the files by hand: regenerate them from the policy. The `attribute_mappings` output marks each
+mapping as hand-written or generated for access reviews (FR-016).
 
 ## Account-Level Integration Ownership
 
@@ -518,6 +732,26 @@ The module creates no CloudTrail trail. Configure one in the account with:
   `s3tables`, and `athena`;
 - data events for `AWS::S3Tables::Table`;
 - retention of at least 90 days, or at least 1 year when any tenant is designated.
+
+With attribute mappings (spec 004, FR-015), also keep the STS management events that carry the
+session tags: `AssumeRoleWithSAML` and `AssumeRoleWithWebIdentity` (the tags in
+`requestParameters.principalTags`), and `AssumeRole` for attribute roles. Lake Formation logs each data
+access as `GetDataAccess` under the session's access key, so a CloudTrail Lake query correlates
+the two by `accessKeyId`:
+
+```sql
+SELECT d.eventTime, d.userIdentity.arn, d.requestParameters, s.requestParameters AS session_tags
+FROM <event-data-store-id> d
+JOIN <event-data-store-id> s
+  ON d.userIdentity.accessKeyId = json_extract_scalar(element_at(s.responseElements, 'credentials'), '$.accessKeyId')
+WHERE d.eventSource = 'lakeformation.amazonaws.com' AND d.eventName = 'GetDataAccess'
+  AND s.eventSource = 'sts.amazonaws.com'
+  AND s.eventName IN ('AssumeRoleWithSAML', 'AssumeRoleWithWebIdentity', 'AssumeRole')
+  AND d.eventTime > '2027-01-01 00:00:00'
+```
+
+Adapt it to your event data store; the harness (`abac-*-audit` cases) checks the same link between
+the session and its data access.
 
 ## Table Maintenance
 
