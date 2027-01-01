@@ -48,6 +48,10 @@ jobs:
         path: ~/.tflint.d/plugins
         key: tflint-${{ runner.os }}-${{ hashFiles('.tflint.hcl') }}
 
+    # make lint runs bandit on the ABAC reconciler through uvx, pinned in the Makefile
+    - name: Setup uv
+      uses: astral-sh/setup-uv@v10
+
     - name: Setup Checkov
       run: |
         python -m pip install --upgrade pip
