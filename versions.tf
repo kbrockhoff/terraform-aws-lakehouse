@@ -19,5 +19,5 @@ terraform {
 }
 
 locals {
-  module_version = "v0.5.0"
+  module_version = "v0.6.0"
 }

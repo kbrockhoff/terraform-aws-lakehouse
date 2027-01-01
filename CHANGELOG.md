@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.6.0](https://github.com/kbrockhoff/terraform-aws-lakehouse/compare/v0.5.0...v0.6.0) (2027-01-01)
+
+
+### Features
+
+* **abac:** add ABAC examples and plan-only contract tests ([5720955](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/572095532c5c18609109dd652c2c8b1ddac2a270))
+* **abac:** add ABAC setup defaults, abac_config, and archive provider ([8b14052](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/8b140525cccaa8892bb23383826a48f5cd0b9e30))
+* **abac:** add access-review outputs, trust guidance, cost, deployer, and key policy ([4559cce](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/4559cce80af177fad2c05ea3798c5b4b84231bae))
+* **abac:** add attribute mapping contract, validations, and locals ([307ebfd](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/307ebfd9bb4297b48e30208975e97e9ac73b5647))
+* **abac:** add attribute roles and abac-trust-policy submodule ([9d0b044](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/9d0b04497c9f30e87c66045e621bebf3baf4ade2))
+* **abac:** add native-grant ABAC reconciler and tenant wiring ([2efb62c](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/2efb62c7e76aa1bf3f11aef91a7bdc0ae7b94307))
+* **abac:** add Phase 7 sandbox harness and fix issues found in T055 runs ([78fefc2](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/78fefc271da2330cb59fc50fc7172c67e41d767e))
+* **abac:** attribute-based access from identity session tags (spec 004) ([f795833](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/f7958331f3c05b390378a367a8d1600207be3195))
+
+
+### Bug Fixes
+
+* **abac:** address PR [#15](https://github.com/kbrockhoff/terraform-aws-lakehouse/issues/15) review findings ([c8859ee](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/c8859eec8dcd979cdcd07445acd0de65eb38250e))
+* **abac:** row_filter validation fails on Terraform 1.11 ([3d855df](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/3d855df5ae8ef26005878984b9f26f451d8b25dc))
+* **verify:** read the teardown check's target record beside the manifest ([0f5a879](https://github.com/kbrockhoff/terraform-aws-lakehouse/commit/0f5a879573bf845a8d06789099254d12a7231148))
+
 ## [0.5.0](https://github.com/kbrockhoff/terraform-aws-lakehouse/compare/v0.4.0...v0.5.0) (2026-11-23)
 
 
